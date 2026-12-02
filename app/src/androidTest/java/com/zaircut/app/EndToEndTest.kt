@@ -1,0 +1,323 @@
+@file:androidx.annotation.OptIn(
+    markerClass = [androidx.media3.common.util.UnstableApi::class, androidx.media3.common.util.ExperimentalApi::class],
+)
+
+package com.zaircut.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.effect.MultipleInputVideoGraph
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.CompositionPlayer
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.zaircut.app.engine.CompositionFactory
+import com.zaircut.app.engine.ExportEngine
+import com.zaircut.core.export.ExportKind
+import com.zaircut.core.export.ExportSettings
+import com.zaircut.core.model.Animation
+import com.zaircut.core.model.ColorAdjust
+import com.zaircut.core.model.Keyframe
+import com.zaircut.core.model.Mask
+import com.zaircut.core.model.MaskShape
+import com.zaircut.core.model.MediaAsset
+import com.zaircut.core.model.MediaType
+import com.zaircut.core.model.Project
+import com.zaircut.core.model.ProjectCodec
+import com.zaircut.core.model.TextAnimType
+import com.zaircut.core.model.TextContent
+import com.zaircut.core.model.TextStyle
+import com.zaircut.core.model.TrackKind
+import com.zaircut.core.model.Transform
+import com.zaircut.core.model.newId
+import com.zaircut.core.subtitle.Subtitles
+import com.zaircut.core.timeline.TimelineOps
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+
+/**
+ * End-to-end checks of the real engine on a device or emulator: builds projects with the core
+ * operations, previews them with CompositionPlayer and exports them with Transformer, then verifies
+ * the files with MediaMetadataRetriever. Exported files and a report are kept in
+ * Android/data/<app>/files/evidence/ so CI can collect them.
+ */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class EndToEndTest {
+    private val ctx: Context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val app = ctx.applicationContext as ZairCutApp
+    private val factory = app.container.compositions
+    private val dir = File(ctx.getExternalFilesDir(null), "evidence").apply { mkdirs() }
+    private val report = File(dir, "report.txt")
+
+    private fun log(line: String) {
+        report.appendText(line + "\n")
+        android.util.Log.i("ZairCutE2E", line)
+    }
+
+    private fun png(name: String, color: Int, label: String, w: Int = 640, h: Int = 360): MediaAsset {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(color)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE; textSize = h * 0.5f; textAlign = Paint.Align.CENTER }
+        c.drawText(label, w / 2f, h * 0.68f, p)
+        val f = File(dir, "$name.png")
+        FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return MediaAsset(newId(), Uri.fromFile(f).toString(), MediaType.IMAGE, f.name, "image/png", width = w, height = h)
+    }
+
+    private fun wav(name: String, seconds: Double, freq: Double): MediaAsset {
+        val sr = 44100
+        val n = (sr * seconds).toInt()
+        val f = File(dir, "$name.wav")
+        DataOutputStream(FileOutputStream(f)).use { o ->
+            fun le32(v: Int) = o.write(byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte()))
+            fun le16(v: Int) = o.write(byteArrayOf(v.toByte(), (v shr 8).toByte()))
+            o.writeBytes("RIFF"); le32(36 + n * 2); o.writeBytes("WAVEfmt "); le32(16); le16(1); le16(1); le32(sr); le32(sr * 2); le16(2); le16(16)
+            o.writeBytes("data"); le32(n * 2)
+            for (i in 0 until n) le16((sin(2 * PI * freq * i / sr) * 12000).toInt())
+        }
+        return MediaAsset(newId(), Uri.fromFile(f).toString(), MediaType.AUDIO, f.name, "audio/wav", durationUs = (seconds * 1e6).toLong(), hasAudio = true, hasVideo = false)
+    }
+
+    /** Runs Transformer on the main looper and waits for the result. */
+    private fun export(composition: Composition, out: File, videoMime: String? = MimeTypes.VIDEO_H264): ExportResult {
+        out.delete()
+        val result = AtomicReference<ExportResult?>()
+        val error = AtomicReference<ExportException?>()
+        val latch = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            val b = Transformer.Builder(ctx).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    result.set(exportResult); latch.countDown()
+                }
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    error.set(exportException); latch.countDown()
+                }
+            })
+            if (videoMime != null) b.setVideoMimeType(videoMime)
+            b.build().start(composition, out.absolutePath)
+        }
+        assertTrue("Export timed out", latch.await(8, TimeUnit.MINUTES))
+        error.get()?.let { throw AssertionError("Export failed: ${it.errorCodeName} ${it.message}", it) }
+        return result.get()!!
+    }
+
+    private data class Probe(val durationUs: Long, val width: Int, val height: Int, val rotation: Int, val hasAudio: Boolean, val hasVideo: Boolean)
+
+    private fun probe(f: File): Probe {
+        val m = MediaMetadataRetriever()
+        try {
+            m.setDataSource(f.absolutePath)
+            return Probe(
+                (m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0L) * 1000,
+                m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0,
+                m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0,
+                m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0,
+                m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes",
+                m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes",
+            )
+        } finally {
+            m.release()
+        }
+    }
+
+    private fun frame(f: File, timeUs: Long): Bitmap {
+        val m = MediaMetadataRetriever()
+        try {
+            m.setDataSource(f.absolutePath)
+            return m.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)!!
+        } finally {
+            m.release()
+        }
+    }
+
+    private fun near(c: Int, r: Int, g: Int, b: Int, tol: Int = 60) =
+        abs(Color.red(c) - r) < tol && abs(Color.green(c) - g) < tol && abs(Color.blue(c) - b) < tol
+
+    /** Source clip used by the other tests: 3 colored stills + tone, exported to a real MP4. */
+    private fun sourceVideo(): File {
+        val out = File(dir, "01_source_640x360.mp4")
+        if (out.exists() && out.length() > 0) return out
+        var p = Project.create("source", 0L, 16, 9).let { it.copy(canvas = it.canvas.copy(shortSide = 360)) }
+        p = TimelineOps.insertIntoMain(p, listOf(png("red", Color.rgb(220, 30, 30), "1"), png("green", Color.rgb(30, 200, 60), "2"), png("blue", Color.rgb(40, 60, 230), "3")), imageDurationUs = 1_000_000L)
+        p = TimelineOps.addAudio(p, wav("tone220", 3.0, 220.0), 0L)
+        val (w, h) = p.canvas.width to p.canvas.height
+        val t0 = System.currentTimeMillis()
+        val r = export(factory.build(p, CompositionFactory.Target(w, h, 30)).composition, out)
+        log("01 source: ${w}x$h, ${System.currentTimeMillis() - t0} ms, encoder=${r.videoEncoderName}, frames=${r.videoFrameCount}")
+        return out
+    }
+
+    @Test
+    fun a_singleLayerExportMatchesDurationAndSize() {
+        report.delete()
+        log("ZairCut E2E on ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} API ${android.os.Build.VERSION.SDK_INT}")
+        val src = sourceVideo()
+        val pr = probe(src)
+        log("01 probe: $pr")
+        assertEquals(640, pr.width)
+        assertEquals(360, pr.height)
+        assertTrue(pr.hasAudio)
+        assertEquals(3_000_000.0, pr.durationUs.toDouble(), 150_000.0)
+        val f = frame(src, 1_500_000L)
+        assertTrue("middle frame should be green", near(f.getPixel(20, 20), 30, 200, 60))
+    }
+
+    @Test
+    fun b_multiLayerProjectWithEditsExports() {
+        val src = sourceVideo()
+        val video = runBlocking { app.container.probe.probe(Uri.fromFile(src)) }
+        assertNotNull(video)
+        var p = Project.create("full", 0L, 9, 16).let { it.copy(canvas = it.canvas.copy(shortSide = 720)) }
+        p = TimelineOps.insertIntoMain(p, listOf(video!!))
+        val main = p.mainTrack.clips.first()
+        p = TimelineOps.split(p, main.id, 1_500_000L)
+        val second = p.mainTrack.clips[1]
+        p = TimelineOps.setSpeed(p, second.id, 2f)
+        p = TimelineOps.updateClip(p, main.id) {
+            it.copy(keyframes = listOf(Keyframe(0, Transform(scale = 1f)), Keyframe(1_500_000, Transform(scale = 1.3f))),
+                color = ColorAdjust(contrast = 20f, filterId = "vivid"), fadeInUs = 300_000)
+        }
+        // Overlay (PiP) with circle mask in the top-right quadrant.
+        p = TimelineOps.addOverlay(p, png("yellow", Color.rgb(250, 220, 0), "PiP", 400, 400), 0L, 2_250_000L)
+        val ov = p.tracks.first { it.kind == TrackKind.OVERLAY }.clips.first()
+        p = TimelineOps.updateClip(p, ov.id) { it.copy(transform = Transform(x = 0.5f, y = 0.6f, scale = 0.35f), mask = Mask(shape = MaskShape.CIRCLE, width = 0.9f, height = 0.9f)) }
+        // Title + two subtitles + second audio track.
+        p = TimelineOps.addText(p, TextContent("ZairCut", TextStyle(size = 0.07f, strokeWidth = 2f)), 0L, 2_000_000L)
+        val cues = Subtitles.parse("1\n00:00:00,200 --> 00:00:01,200\nHola mundo\n\n2\n00:00:01,300 --> 00:00:02,200\nSegunda línea\n")
+        p = TimelineOps.addSubtitleTrack(p, TimelineOps.captionClips(cues.map { (it.startUs to it.endUs) to it.text }, TextStyle(size = 0.045f)))
+        p = TimelineOps.addAudio(p, wav("tone440", 2.0, 440.0), 200_000L)
+        p = p.copy(progressBar = p.progressBar.copy(enabled = true))
+        p = TimelineOps.normalize(p)
+
+        // Persisted form must round-trip.
+        assertEquals(p, ProjectCodec.decode(ProjectCodec.encode(p)))
+
+        val expected = p.durationUs
+        val (w, h) = p.canvas.width to p.canvas.height
+        val built = factory.build(p, CompositionFactory.Target(w, h, 30))
+        assertTrue("overlay must use the multi-layer path", built.multiLayer)
+        val out = File(dir, "02_full_project_720x1280.mp4")
+        val t0 = System.currentTimeMillis()
+        val r = export(built.composition, out)
+        val pr = probe(out)
+        log("02 full: expected=${expected}us probe=$pr, ${System.currentTimeMillis() - t0} ms, encoder=${r.videoEncoderName}, frames=${r.videoFrameCount}")
+        assertEquals(720, if (pr.rotation % 180 == 0) pr.width else pr.height)
+        assertEquals(1280, if (pr.rotation % 180 == 0) pr.height else pr.width)
+        assertTrue(pr.hasAudio)
+        assertEquals(expected.toDouble(), pr.durationUs.toDouble(), 200_000.0)
+        val f = frame(out, 1_000_000L)
+        FileOutputStream(File(dir, "02_frame_1s.png")).use { f.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // Overlay centre: x = 0.5 NDC -> 75% width, y = 0.6 NDC -> 20% height. Sample above the
+        // "PiP" label but inside the circle mask: ~14% of the frame height.
+        val c = f.getPixel((f.width * 0.75f).toInt(), (f.height * 0.14f).toInt())
+        log("02 overlay pixel: #${Integer.toHexString(c)}")
+        assertTrue("PiP overlay should be visible (yellow)", near(c, 250, 220, 0, 90))
+    }
+
+    @Test
+    fun c_audioOnlyExport() {
+        val src = sourceVideo()
+        val video = runBlocking { app.container.probe.probe(Uri.fromFile(src)) }!!
+        var p = TimelineOps.insertIntoMain(Project.create("audio", 0L), listOf(video))
+        p = TimelineOps.addAudio(p, wav("tone330", 2.0, 330.0), 500_000L)
+        val out = File(dir, "03_audio_only.m4a")
+        export(factory.build(p, CompositionFactory.Target(360, 640, 30, audioOnly = true)).composition, out, videoMime = null)
+        val pr = probe(out)
+        log("03 audio: $pr")
+        assertTrue(pr.hasAudio)
+        assertTrue(!pr.hasVideo)
+        assertEquals(3_000_000.0, pr.durationUs.toDouble(), 200_000.0)
+    }
+
+    @Test
+    fun d_previewPlayerPreparesWithoutError() {
+        val src = sourceVideo()
+        val video = runBlocking { app.container.probe.probe(Uri.fromFile(src)) }!!
+        var p = TimelineOps.insertIntoMain(Project.create("preview", 0L), listOf(video))
+        p = TimelineOps.addOverlay(p, png("pip2", Color.MAGENTA, "P", 200, 200), 0L, 1_000_000L)
+        val built = factory.build(p, CompositionFactory.Target(360, 640, 30))
+        val ready = CountDownLatch(1)
+        val error = AtomicReference<PlaybackException?>()
+        val holder = AtomicReference<CompositionPlayer?>()
+        Handler(Looper.getMainLooper()).post {
+            val b = CompositionPlayer.Builder(ctx)
+            if (built.multiLayer) b.setVideoGraphFactory(MultipleInputVideoGraph.Factory())
+            val pl = b.build()
+            holder.set(pl)
+            pl.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_READY) ready.countDown()
+                }
+                override fun onPlayerError(e: PlaybackException) {
+                    error.set(e); ready.countDown()
+                }
+            })
+            val texture = android.graphics.SurfaceTexture(false)
+            texture.setDefaultBufferSize(360, 640)
+            pl.setVideoSurface(android.view.Surface(texture), androidx.media3.common.util.Size(360, 640))
+            pl.setComposition(built.composition)
+            pl.prepare()
+        }
+        val ok = ready.await(60, TimeUnit.SECONDS)
+        Handler(Looper.getMainLooper()).post { holder.get()?.release() }
+        log("04 preview: ready=$ok error=${error.get()?.errorCodeName}")
+        assertTrue("CompositionPlayer did not become ready", ok)
+        error.get()?.let { throw AssertionError("Preview error ${it.errorCodeName}", it) }
+    }
+
+    @Test
+    fun e_exportEngineSavesToGalleryAndGif() {
+        val src = sourceVideo()
+        val video = runBlocking { app.container.probe.probe(Uri.fromFile(src)) }!!
+        var p = TimelineOps.insertIntoMain(Project.create("engine", 0L, 1, 1).let { it.copy(canvas = it.canvas.copy(shortSide = 480)) }, listOf(video))
+        p = TimelineOps.addText(p, TextContent("GIF", TextStyle(size = 0.12f)), 0L, 3_000_000L)
+        p = TimelineOps.updateClip(p, p.tracks.first { it.kind == TrackKind.TEXT }.clips.first().id) { it.copy(animation = Animation(inType = TextAnimType.ZOOM)) }
+        val engine: ExportEngine = app.container.exporter
+        for ((kind, name) in listOf(ExportKind.VIDEO to "05_engine_480.mp4", ExportKind.GIF to "06_engine.gif")) {
+            Handler(Looper.getMainLooper()).post { engine.reset(); engine.start(p, ExportSettings(kind = kind, shortSide = 480, fps = 30, gifShortSide = 240, gifFps = 10)) }
+            val deadline = System.currentTimeMillis() + 8 * 60_000
+            var st: ExportEngine.State
+            Thread.sleep(500)
+            while (true) {
+                st = engine.state.value
+                if (st is ExportEngine.State.Done || st is ExportEngine.State.Failed || System.currentTimeMillis() > deadline) break
+                Thread.sleep(300)
+            }
+            log("05 engine $kind: $st")
+            assertTrue("engine $kind failed: $st", st is ExportEngine.State.Done)
+            val done = st as ExportEngine.State.Done
+            done.file?.copyTo(File(dir, name), overwrite = true)
+            assertTrue(done.sizeBytes > 1000)
+        }
+    }
+}
