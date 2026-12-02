@@ -22,7 +22,18 @@ Las versiones de AGP, Gradle, Kotlin, compileSdk 36 y Compose BOM son las mismas
 
 ## Recursos propios
 
-Filtros, curvas de velocidad, plantillas, textos de plantilla e icono son originales de ZairCut. Los emojis se dibujan con la fuente del sistema. No se incluyen recursos, plantillas ni nombres comerciales de Filmora.
+Filtros, curvas de velocidad, plantillas, textos de plantilla, estilos de texto, los 32 efectos y 18 transiciones (shaders GLSL), los 51 stickers vectoriales, los fondos degradados y de patrón, y el icono son originales de ZairCut. Los emojis se dibujan con la fuente del sistema. No se incluyen recursos, plantillas ni nombres comerciales de Filmora.
+
+## Fuentes incluidas (`app/src/main/assets/fonts`)
+
+Descargadas del repositorio oficial de Google Fonts. Las licencias completas están en `app/src/main/assets/licenses/fonts/`.
+
+| Licencia | Fuentes |
+|---|---|
+| SIL Open Font License 1.1 | Abril Fatface, Anton, Archivo Black, Bangers, Bebas Neue, Bungee, Caveat, Creepster, Dancing Script, Fredoka, Lobster, Monoton, Montserrat, Orbitron, Oswald, Pacifico, Playfair Display, Poppins, Press Start 2P, Righteous, Shrikhand |
+| Apache 2.0 | Luckiest Guy, Permanent Marker, Satisfy, Special Elite |
+
+Todas incluyen á é í ó ú ñ ü ¿ ¡ (comprobado con fontTools). Ocupan unos 4,4 MB de la APK.
 
 ## Costos
 

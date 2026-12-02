@@ -2,11 +2,11 @@
 
 Editor de video para Android escrito en Kotlin, con motor AndroidX Media3. Importa medios, edita en una línea de tiempo multipista, guarda proyectos y exporta MP4, M4A o GIF con todos los cambios aplicados. Funciona sin cuenta y sin internet; las funciones de IA que necesitan un servicio externo lo indican antes de enviar nada.
 
-**Estado: versión 0.1 de pruebas.** Compila en GitHub Actions y su motor pasa una prueba de extremo a extremo en emulador (Android 14); falta probarla en un teléfono real. No es equivalente completo a Filmora. La lista exacta de lo hecho, lo parcial y lo pendiente está en [`docs/matriz_cobertura.csv`](docs/matriz_cobertura.csv).
+**Estado: versión 0.2 de pruebas.** Compila en GitHub Actions y su motor pasa una prueba de extremo a extremo en emulador (Android 14); falta probarla en un teléfono real. No es equivalente completo a Filmora. La lista exacta de lo hecho, lo parcial y lo pendiente está en [`docs/matriz_cobertura.csv`](docs/matriz_cobertura.csv).
 
 ## Instalar en el teléfono (Samsung Galaxy S24 Ultra u otro ARM64 con Android 10+)
 
-1. En GitHub, abre este repositorio › **Releases** y descarga el último `ZairCut-0.1.N-release-testsigned.apk`.
+1. En GitHub, abre este repositorio › **Releases** y descarga el último `ZairCut-0.2.N-release-testsigned.apk` (N es el número de compilación).
 2. Ábrelo desde Descargas. Android pedirá permitir "Instalar apps desconocidas" para el navegador o Mis Archivos; acéptalo solo para esta instalación.
 3. Las actualizaciones se instalan encima sin perder proyectos porque todas las compilaciones usan la misma clave de prueba.
 
@@ -18,7 +18,11 @@ Tipo de APK: **release, minificada con R8, firmada con la clave de PRUEBA** que 
 - **Medios**: galería, archivos, cámara del sistema o superposición (PiP).
 - **Línea de tiempo**: desliza para moverte (el cabezal queda al centro); pellizca con dos dedos para hacer zoom; toca un clip para seleccionarlo; arrastra sus asas para recortar; mantén pulsado y arrastra para moverlo.
 - **Barra inferior**: cambia según lo que selecciones (video, audio, texto, sticker).
-- **Vista previa**: con un clip visual seleccionado, arrástralo, pellízcalo o gíralo directamente sobre el video. El botón ◆ añade un fotograma clave en el cabezal.
+- **Vista previa**: toca un texto, sticker, capa o el video para seleccionarlo. Arrástralo con un dedo; con dos dedos escala y gira; el asa ⟳ de la esquina hace lo mismo con un dedo; la barra lateral de un texto cambia su ancho; las esquinas tienen borrar, duplicar y editar. Se ajusta al centro y a 0/45/90° con una vibración. Doble toque en un texto para editarlo. Si el clip tiene fotogramas clave, el gesto crea o modifica el del cabezal. El botón ◆ añade un fotograma clave.
+- **Efectos y transiciones**: con un clip seleccionado, "Efectos" (32, apilables, con intensidad y velocidad) y "Animación" (entrada, salida y continua, incluido Ken Burns). Las transiciones (18) se ponen tocando el botón entre dos clips de la pista principal.
+- **Texto**: "Estilos" (30 estilos rápidos y ajustes: degradado, brillo, sombra dura, cajas por línea, mayúsculas, subrayado) y "Fuentes" (25 incluidas + las del sistema + importar).
+- **Stickers**: 51 propios en 7 categorías (muchos animados; color y texto editables), emojis por categorías o una imagen PNG.
+- **Fondo**: color, imagen, desenfocado, 12 degradados o 6 patrones.
 - **Guardar**: automático; el botón de disco guarda al momento. Si la app se cierra de golpe, al reabrir se ofrece recuperar.
 - **Exportar**: resolución hasta 4K, 24–60 fps, H.264/H.265, bitrate automático o manual, solo audio o GIF. Se guarda en Galería › ZairCut.
 

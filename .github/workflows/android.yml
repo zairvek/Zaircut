@@ -40,7 +40,7 @@ jobs:
       - name: Collect APK
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk "out/ZairCut-0.1.${{ github.run_number }}-release-testsigned.apk"
+          cp app/build/outputs/apk/release/app-release.apk "out/ZairCut-0.2.${{ github.run_number }}-release-testsigned.apk"
           BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
           "${BT}apksigner" verify --verbose --print-certs out/*.apk > out/signature.txt
           cat out/signature.txt
@@ -65,7 +65,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "build-${{ github.run_number }}" out/* \
-            --title "ZairCut 0.1.${{ github.run_number }} (APK de prueba)" \
+            --title "ZairCut 0.2.${{ github.run_number }} (APK de prueba)" \
             --notes "APK release firmada con la clave de PRUEBA del repositorio. Instalar solo para pruebas. Ver docs/PRUEBAS.md." \
             --prerelease
 

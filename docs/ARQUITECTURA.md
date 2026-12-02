@@ -47,6 +47,19 @@ El proyecto es un árbol de objetos inmutables. Cada edición crea un proyecto n
 
 Supuestos verificados en el código fuente de Media3 1.11.1: los efectos de cada elemento reciben marcas de tiempo de la secuencia (por eso cada secuencia se construye con huecos desde 0); el compositor dibuja la primera entrada encima; los huecos de video son fotogramas negros a 30 fps. Deben comprobarse en el teléfono (ver `PRUEBAS.md`).
 
+## Edición directa en la vista previa (0.2)
+
+- `ui/editor/CanvasEditLayer.kt` dibuja el marco del elemento seleccionado y procesa los gestos: tocar para seleccionar (textos y stickers primero, luego capas, luego el clip principal), arrastrar, dos dedos para escalar y girar, asa inferior derecha para escalar y girar con un dedo, asa lateral para el ancho del texto, botones de borrar, duplicar y editar. Ajusta al centro del lienzo y a múltiplos de 45° con vibración.
+- Mientras el dedo está apoyado, el elemento se oculta en el video y se dibuja una copia en la capa de Compose con el mismo `OverlayRenderer` de la exportación (para videos e imágenes, con un fotograma extraído). Así sigue al dedo a la tasa de refresco de la pantalla. Al soltar se guarda un solo paso de deshacer.
+- `engine/LiveState.kt`: la vista previa lee transformaciones, fotogramas clave, animaciones, textos, stickers, máscaras, croma, mosaico e intensidades de efectos en cada fotograma. Si la estructura de la composición no cambió (`CompositionFactory.structureKey`), basta con volver a dibujar el fotograma actual en lugar de reconstruir la composición. ExoPlayer ignora un salto a la posición actual, por eso el refresco alterna 1 ms.
+
+## Efectos, transiciones y animaciones (0.2)
+
+- `engine/FxShaders.kt`: 32 efectos y 18 transiciones en GLSL ES 1.00. Los efectos reciben el tiempo desde el inicio del clip y la intensidad; las transiciones, el progreso a través del corte.
+- Transiciones sin solapamiento: la mitad de la duración se aplica al final del clip anterior y la otra mitad al inicio del siguiente (`TimelineOps.transitionWindows`), así la duración total no cambia. El fundido cruzado real necesita solapar dos clips y está pendiente.
+- Animaciones de clip (`Keyframes.animState`): posición, escala, giro y volteo en la `MatrixTransformation`; opacidad, desenfoque, glitch y revelado en un shader propio. Textos y stickers usan el mismo estado en el `OverlayRenderer`.
+- Audio: las pistas visuales son secuencias solo de video; el sonido de sus clips va en secuencias solo de audio. Evita una carrera de Media3 1.11 cuando una secuencia que no es la primera empieza con una foto y declara audio.
+
 ## Persistencia
 
 `projects/<id>/project.json` (+ `.bak`), `autosave.json`, `thumb.jpg` y `media/`. Escritura atómica (archivo temporal + `fsync` + renombrar). `formatVersion` permite migraciones; un archivo de una versión más nueva se rechaza en vez de dañarse. Paquete `.zaircut` = ZIP con `project.json` y los medios (URIs reescritas a `pkg:`), con protección contra rutas `..`.
