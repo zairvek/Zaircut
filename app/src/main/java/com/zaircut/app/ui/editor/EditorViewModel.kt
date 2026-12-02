@@ -263,7 +263,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         refreshJob = viewModelScope.launch {
             do {
                 refreshPending = false
-                player?.let { it.seekTo(it.currentPosition) }
+                player?.let { pl ->
+                    // ExoPlayer ignores a seek to the current position, so alternate by 1 ms.
+                    val base = (positionUs / 1000L).coerceAtLeast(0L)
+                    val dur = pl.duration
+                    val alt = if (dur > 0 && base + 1 >= dur) (base - 1).coerceAtLeast(0L) else base + 1
+                    pl.seekTo(if (pl.currentPosition == base) alt else base)
+                }
                 delay(45)
             } while (refreshPending)
         }

@@ -636,6 +636,7 @@ class EndToEndTest {
         fun waitFrame(after: Int): Bitmap {
             val deadline = System.currentTimeMillis() + 15_000
             while (count.get() <= after && System.currentTimeMillis() < deadline) Thread.sleep(50)
+            log("11 frames: before=$after now=${count.get()}")
             Thread.sleep(400)
             return latest.get()!!
         }
@@ -650,7 +651,7 @@ class EndToEndTest {
             assertEquals(key, factory.structureKey(moved))
             val n1 = count.get()
             live.update(moved)
-            Handler(Looper.getMainLooper()).post { holder.get()!!.let { it.seekTo(it.currentPosition) } }
+            Handler(Looper.getMainLooper()).post { holder.get()!!.let { it.seekTo(if (it.currentPosition == 1000L) 1001L else 1000L) } }
             val f2 = waitFrame(n1)
             FileOutputStream(File(dir, "11_live_after.png")).use { f2.compress(Bitmap.CompressFormat.PNG, 100, it) }
             assertTrue("text should be on the right after a frame refresh", yellowAt(f2, 0.75f) && !yellowAt(f2, 0.25f))
@@ -658,7 +659,7 @@ class EndToEndTest {
             // Hidden while dragged on the preview.
             val n2 = count.get()
             live.setHidden(textId)
-            Handler(Looper.getMainLooper()).post { holder.get()!!.let { it.seekTo(it.currentPosition) } }
+            Handler(Looper.getMainLooper()).post { holder.get()!!.let { it.seekTo(if (it.currentPosition == 1000L) 1001L else 1000L) } }
             val f3 = waitFrame(n2)
             assertTrue("text hidden during drag", !yellowAt(f3, 0.75f) && !yellowAt(f3, 0.25f))
             log("11 live preview: move and hide refreshed in place (frames=${count.get()})")
