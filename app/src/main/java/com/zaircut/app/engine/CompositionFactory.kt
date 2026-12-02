@@ -149,9 +149,17 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
             sequences += visualTrackSequence(ctx, p.mainTrack, total, fillWithBackground = true)
             layerTracks += null
         }
+        // Audio: sound of the main track and of overlay videos, then the audio tracks. If nothing
+        // has sound, a silent sequence keeps an audio track (and the preview clock) running.
+        var audioSequences = 0
+        for (t in p.tracks.filter { (it.kind == TrackKind.MAIN || it.kind == TrackKind.OVERLAY) && !it.hidden }) {
+            trackAudioSequence(p, t, total)?.let { sequences += it; audioSequences++ }
+        }
         for (t in p.tracks.filter { it.kind == TrackKind.AUDIO && it.clips.isNotEmpty() }) {
             sequences += audioTrackSequence(p, t)
+            audioSequences++
         }
+        if (audioSequences == 0) sequences += silenceSequence(total)
 
         val compositionEffects = ArrayList<Effect>()
         if (needsOverlay(p, target.watermark)) {
@@ -193,9 +201,12 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
     ): EditedMediaItemSequence {
         val p = ctx.p
         val target = ctx.target
-        // Explicit track types make Media3 generate silence/blank frames where an item lacks a track
-        // (images, gaps). Do not combine with the deprecated experimentalSetForce*Track(): it throws.
-        val b = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
+        // Video only. The audio of these clips goes to a separate audio-only sequence: a sequence
+        // that is not the first one, starts with an image and also declares audio makes Media3
+        // 1.11 request a forced audio track and can fail with a race (NPE in
+        // SequenceAssetLoader.onOutputFormat) when another sequence has not created the audio
+        // exporter yet.
+        val b = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
         var cursor = 0L
         for (clip in track.clips.sortedBy { it.startUs }) {
             if (clip.startUs > cursor) {
@@ -239,7 +250,6 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
             for (w in ctx.windows) if (w.prevClipId == clip.id || w.nextClipId == clip.id) transitionShader(w)?.let { video += it }
         }
 
-        val audio = audioProcessors(p, track, clip)
         return when (asset.type) {
             MediaType.IMAGE -> EditedMediaItem.Builder(
                 MediaItem.Builder().setUri(Uri.parse(asset.uri)).setImageDurationMs((clip.durationUs / 1000).coerceAtLeast(1)).build(),
@@ -248,8 +258,8 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
 
             MediaType.VIDEO -> mediaItem(asset.uri, asset.durationUs, clip)
                 .setFrameRate(target.fps)
-                .setRemoveAudio(!asset.hasAudio)
-                .setEffects(Effects(audio, video))
+                .setRemoveAudio(true)
+                .setEffects(Effects(emptyList<AudioProcessor>(), video))
                 .also { applySpeed(it, clip) }
                 .build()
 
@@ -424,26 +434,70 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
         return b.build()
     }
 
+    /** Audio-only sequence with the sound of a visual track's video clips (null if none has sound). */
+    private fun trackAudioSequence(p: Project, t: Track, total: Long): EditedMediaItemSequence? {
+        val withSound = t.clips.filter { c -> c.kind == ClipKind.VIDEO && p.asset(c.assetId)?.let { it.type == MediaType.VIDEO && it.hasAudio } == true }
+        if (withSound.isEmpty()) return null
+        val b = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+        var cursor = 0L
+        for (clip in t.clips.sortedBy { it.startUs }) {
+            if (clip.startUs > cursor) b.addGap(clip.startUs - cursor)
+            val asset = p.asset(clip.assetId)
+            if (clip in withSound && asset != null) {
+                b.addItem(mediaItem(asset.uri, asset.durationUs, clip).setRemoveVideo(true)
+                    .setEffects(Effects(audioProcessors(p, t, clip), emptyList())).also { applySpeed(it, clip) }.build())
+            } else {
+                b.addGap(clip.durationUs.coerceAtLeast(1L))
+            }
+            cursor = clip.startUs + clip.durationUs
+        }
+        if (total > cursor) b.addGap(total - cursor)
+        return b.build()
+    }
+
+    /** Silence made of a short generated WAV repeated over [total] (no gap-only sequences). */
+    private fun silenceSequence(total: Long): EditedMediaItemSequence {
+        val file = silentWav()
+        val b = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+        var left = total
+        while (left > 0) {
+            val len = minOf(left, SILENCE_US)
+            val clipping = MediaItem.ClippingConfiguration.Builder()
+                .setEndPositionUs(if (len >= SILENCE_US) C.TIME_END_OF_SOURCE else len).build()
+            b.addItem(EditedMediaItem.Builder(MediaItem.Builder().setUri(Uri.fromFile(file)).setClippingConfiguration(clipping).build())
+                .setDurationUs(SILENCE_US).build())
+            left -= len
+        }
+        return b.build()
+    }
+
+    private fun silentWav(): File {
+        val f = File(File(context.cacheDir, "solid").apply { mkdirs() }, "silence_5s.wav")
+        if (f.exists() && f.length() > 44) return f
+        val sr = 22050
+        val n = (sr * SILENCE_US / 1_000_000L).toInt()
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        java.io.DataOutputStream(FileOutputStream(tmp)).use { o ->
+            fun le32(v: Int) = o.write(byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte()))
+            fun le16(v: Int) = o.write(byteArrayOf(v.toByte(), (v shr 8).toByte()))
+            o.writeBytes("RIFF"); le32(36 + n * 2); o.writeBytes("WAVEfmt "); le32(16); le16(1); le16(1); le32(sr); le32(sr * 2); le16(2); le16(16)
+            o.writeBytes("data"); le32(n * 2)
+            o.write(ByteArray(n * 2))
+        }
+        tmp.renameTo(f)
+        return f
+    }
+
     private fun buildAudioOnly(p: Project, total: Long): Composition {
         val seqs = ArrayList<EditedMediaItemSequence>()
-        for (t in p.tracks.filter { (it.kind == TrackKind.MAIN || it.kind == TrackKind.OVERLAY || it.kind == TrackKind.AUDIO) && it.clips.isNotEmpty() }) {
-            val b = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
-            var cursor = 0L
-            for (clip in t.clips.sortedBy { it.startUs }) {
-                if (clip.startUs > cursor) b.addGap(clip.startUs - cursor)
-                val asset = p.asset(clip.assetId)
-                if (asset == null || !asset.hasAudio || clip.kind == ClipKind.IMAGE) {
-                    b.addGap(clip.durationUs.coerceAtLeast(1L))
-                } else {
-                    b.addItem(mediaItem(asset.uri, asset.durationUs, clip).setRemoveVideo(true)
-                        .setEffects(Effects(audioProcessors(p, t, clip), emptyList())).also { applySpeed(it, clip) }.build())
-                }
-                cursor = clip.startUs + clip.durationUs
-            }
-            if (total > cursor) b.addGap(total - cursor)
-            seqs += b.build()
+        for (t in p.tracks.filter { (it.kind == TrackKind.MAIN || it.kind == TrackKind.OVERLAY) && !it.hidden }) {
+            trackAudioSequence(p, t, total)?.let { seqs += it }
         }
-        if (seqs.isEmpty()) seqs += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO)).addGap(total).build()
+        for (t in p.tracks.filter { it.kind == TrackKind.AUDIO && it.clips.isNotEmpty() }) {
+            val seq = audioTrackSequence(p, t)
+            seqs += seq
+        }
+        if (seqs.isEmpty()) seqs += silenceSequence(total)
         return Composition.Builder(seqs).build()
     }
 
@@ -546,6 +600,7 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
     }
 
     companion object {
+        private const val SILENCE_US = 5_000_000L
         private val OPAQUE: OverlaySettings = StaticOverlaySettings.Builder().build()
         private val ALPHA_ZERO: OverlaySettings = StaticOverlaySettings.Builder().setAlphaScale(0f).build()
 
