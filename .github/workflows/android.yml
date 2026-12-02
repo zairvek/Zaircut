@@ -106,6 +106,21 @@ jobs:
             mkdir -p evidence
             adb pull /sdcard/Android/data/com.zaircut.app.debug/files/evidence evidence/ || true
             adb logcat -d -s ZairCutE2E:I > evidence/logcat_e2e.txt || true
+            adb logcat -d -t 3000 > evidence/logcat_full.txt || true
+            grep -E "ZairCutE2E|Transformer|VideoFrameProcessor|Compositor|ExportException|AndroidRuntime|IllegalState|IllegalArgument|Caused by|at androidx.media3" evidence/logcat_full.txt | tail -250 || true
+
+      - name: Publish evidence as a release (readable without artifact access)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p flat
+          find evidence -type f -size +0 -exec cp {} flat/ \;
+          ls -la flat
+          cat flat/report.txt || true
+          gh release create "e2e-${{ github.run_number }}" flat/* --prerelease \
+            --title "Evidencias E2E emulador API 34 (ejecución ${{ github.run_number }})" \
+            --notes "Exportaciones y registro generados por EndToEndTest en el emulador de GitHub Actions. No es una prueba en teléfono real." || true
 
       - uses: actions/upload-artifact@v4
         if: always()

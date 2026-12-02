@@ -131,6 +131,24 @@ class EndToEndTest {
         return result.get()!!
     }
 
+    /** Like [export] but returns the failure (with its cause chain logged) instead of throwing. */
+    private fun tryExport(name: String, p: Project): Throwable? {
+        val (w, h) = p.canvas.width to p.canvas.height
+        return try {
+            val built = factory.build(p, CompositionFactory.Target(w, h, 30))
+            val out = File(dir, "diag_$name.mp4")
+            val t0 = System.currentTimeMillis()
+            export(built.composition, out)
+            log("diag $name: OK multi=${built.multiLayer} ${probe(out)} ${System.currentTimeMillis() - t0} ms")
+            null
+        } catch (t: Throwable) {
+            val sw = java.io.StringWriter()
+            t.printStackTrace(java.io.PrintWriter(sw))
+            log("diag $name: FAILED\n$sw")
+            t
+        }
+    }
+
     private data class Probe(val durationUs: Long, val width: Int, val height: Int, val rotation: Int, val hasAudio: Boolean, val hasVideo: Boolean)
 
     private fun probe(f: File): Probe {
@@ -190,6 +208,51 @@ class EndToEndTest {
         assertEquals(3_000_000.0, pr.durationUs.toDouble(), 150_000.0)
         val f = frame(src, 1_500_000L)
         assertTrue("middle frame should be green", near(f.getPixel(20, 20), 30, 200, 60))
+    }
+
+    @Test
+    fun b0_multiLayerDiagnostics() {
+        val src = sourceVideo()
+        val video = runBlocking { app.container.probe.probe(Uri.fromFile(src)) }!!
+        fun base(): Project {
+            var p = Project.create("diag", 0L, 9, 16).let { it.copy(canvas = it.canvas.copy(shortSide = 480)) }
+            p = TimelineOps.insertIntoMain(p, listOf(video))
+            return p
+        }
+        fun withPip(p0: Project): Project {
+            var p = TimelineOps.addOverlay(p0, png("pipd", Color.rgb(250, 220, 0), "D", 300, 300), 0L, 2_000_000L)
+            val ov = p.tracks.first { it.kind == TrackKind.OVERLAY }.clips.first()
+            p = TimelineOps.updateClip(p, ov.id) { it.copy(transform = Transform(x = 0.5f, y = 0.6f, scale = 0.35f)) }
+            return p
+        }
+        val results = LinkedHashMap<String, Throwable?>()
+        // Single-layer variants.
+        results["s1_speed"] = tryExport("s1_speed", base().let { p -> TimelineOps.split(p, p.mainTrack.clips.first().id, 1_500_000L) }
+            .let { p -> TimelineOps.setSpeed(p, p.mainTrack.clips[1].id, 2f) })
+        results["s2_keyframes_color"] = tryExport("s2_keyframes_color", base().let { p ->
+            TimelineOps.updateClip(p, p.mainTrack.clips.first().id) {
+                it.copy(keyframes = listOf(Keyframe(0, Transform(scale = 1f)), Keyframe(2_000_000, Transform(scale = 1.4f, rotation = 10f))),
+                    color = ColorAdjust(contrast = 20f, filterId = "vivid"))
+            }
+        })
+        results["s3_text"] = tryExport("s3_text", TimelineOps.addText(base(), TextContent("Hola", TextStyle(size = 0.08f)), 0L, 2_000_000L)
+            .let { it.copy(progressBar = it.progressBar.copy(enabled = true)) })
+        results["s4_audio_track"] = tryExport("s4_audio_track", TimelineOps.addAudio(base(), wav("tone550", 1.5, 550.0), 300_000L))
+        // Multi-layer variants.
+        results["m1_pip"] = tryExport("m1_pip", withPip(base()))
+        results["m2_pip_mask"] = tryExport("m2_pip_mask", withPip(base()).let { p ->
+            val ov = p.tracks.first { it.kind == TrackKind.OVERLAY }.clips.first()
+            TimelineOps.updateClip(p, ov.id) { it.copy(mask = Mask(shape = MaskShape.CIRCLE, width = 0.9f, height = 0.9f)) }
+        })
+        results["m3_pip_speed"] = tryExport("m3_pip_speed", withPip(base()).let { p -> TimelineOps.split(p, p.mainTrack.clips.first().id, 1_500_000L) }
+            .let { p -> TimelineOps.setSpeed(p, p.mainTrack.clips[1].id, 2f) })
+        results["m4_pip_text"] = tryExport("m4_pip_text", TimelineOps.addText(withPip(base()), TextContent("Hola", TextStyle(size = 0.08f)), 0L, 2_000_000L))
+        results["m5_pip_audio"] = tryExport("m5_pip_audio", TimelineOps.addAudio(withPip(base()), wav("tone660", 1.5, 660.0), 300_000L))
+        results["m6_blur_background"] = tryExport("m6_blur_background", base().let { it.copy(canvas = it.canvas.copy(background = it.canvas.background.copy(mode = com.zaircut.core.model.BackgroundMode.BLUR))) })
+        results["m7_color_background"] = tryExport("m7_color_background", base().let { it.copy(canvas = it.canvas.copy(background = it.canvas.background.copy(color = Color.rgb(30, 30, 120)))) })
+        val failed = results.filterValues { it != null }.keys
+        log("diag summary: ok=${results.filterValues { it == null }.keys} failed=$failed")
+        assertTrue("Failing variants: $failed", failed.isEmpty())
     }
 
     @Test
