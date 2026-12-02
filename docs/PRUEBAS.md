@@ -4,13 +4,37 @@
 
 | Prueba | Dónde | Resultado |
 |---|---|---|
-| 44 pruebas unitarias del núcleo (línea de tiempo, deshacer, velocidad, keyframes, JSON, SRT/VTT, ritmo, envolventes, color/LUT, GIF, montaje, exportación) | JVM local y GitHub Actions (`:core:test`) | Pasan. Informe en el artefacto `reports` de cada ejecución. |
-| Compilación de la APK release con R8 y firma de prueba | GitHub Actions | Ver la última ejecución en la pestaña Actions; la APK y `SHA256SUMS.txt` se publican en Releases. |
+| 45 pruebas unitarias del núcleo | JVM local y GitHub Actions | Pasan |
+| Compilación de la APK release con R8 y firma de prueba | GitHub Actions | Compila; la APK, `SHA256SUMS.txt` y `signature.txt` se publican en Releases (`build-N`). |
 | Firma de la APK | `apksigner verify --print-certs` en CI | `signature.txt` en el release. |
 
-## Qué falta comprobar (emulador o teléfono)
+## Prueba de extremo a extremo en emulador (Android 14, API 34, x86_64)
 
-Ninguna función de la app se ha probado todavía en un dispositivo. Este es el plan; anota en cada fila "emulador" o "S24 Ultra" y el resultado.
+`app/src/androidTest/.../EndToEndTest.kt` corre en cada `push` en el job `emulator-e2e` de GitHub Actions. Construye proyectos con las operaciones reales del núcleo, los previsualiza con `CompositionPlayer` y los exporta con `Transformer` (códec por software `c2.android.avc.encoder` del emulador). Las salidas se publican en el release `e2e-N` del repositorio.
+
+Resultado de la ejecución e2e-6: **todas las pruebas pasan.**
+
+| Prueba | Resultado |
+|---|---|
+| Video fuente: 3 imágenes + tono, 640×360 | 3,000 s, 90 fotogramas, audio presente; color del fotograma central verificado |
+| Capa única: velocidad 2x tras dividir | 2,267 s (esperado 2,25 s) |
+| Capa única: keyframes (escala y rotación) + contraste + filtro | OK |
+| Capa única: título + barra de progreso | OK |
+| Capa única: pista de audio adicional | OK |
+| Multicapa: PiP; PiP + máscara; PiP + velocidad; PiP + texto; PiP + audio | OK |
+| Multicapa: fondo desenfocado; fondo de color | OK |
+| Proyecto completo 9:16 (dividir, 2x, keyframes, filtro, fundido de audio, PiP con máscara circular, título, 2 subtítulos SRT, 2.ª pista de audio, barra de progreso) | 720×1280, 2,267 s (esperado 2,25 s), 68 fotogramas, audio; píxel del PiP amarillo (#F7DF00). Fotograma en `02_frame_1s.png` |
+| Solo audio (M4A) | 2,995 s, sin pista de video |
+| Vista previa `CompositionPlayer` multicapa | Llega a READY sin error |
+| `ExportEngine` (ruta real de la app): MP4 480×480 y GIF 240×240, guardados en la galería por MediaStore | OK |
+
+Error encontrado y corregido gracias a esta prueba: con un fundido de audio, el `GainProcessor` de Media3 exige que el proveedor indique dónde termina la región de ganancia 1,0. El proveedor devolvía "sin dato" y la exportación abortaba (`ERROR_CODE_FAILED_RUNTIME_CHECK`). Ahora `GainEnvelope.unityUntilUs` calcula ese límite (con prueba unitaria).
+
+Nota: los videos verticales se guardan como 1280×720 con rotación 90° en los metadatos (comportamiento por defecto de Transformer); los reproductores los muestran en vertical.
+
+## Qué falta comprobar en el teléfono
+
+La interfaz (gestos, paneles, línea de tiempo), la cámara, la grabación de voz, la exportación 4K/60 con códecs por hardware, HDR y el rendimiento no se han probado en un teléfono real. Este es el plan; anota en cada fila "S24 Ultra" y el resultado.
 
 ### Recorrido principal (el pedido en el encargo)
 

@@ -2,7 +2,7 @@
 
 Editor de video para Android escrito en Kotlin, con motor AndroidX Media3. Importa medios, edita en una línea de tiempo multipista, guarda proyectos y exporta MP4, M4A o GIF con todos los cambios aplicados. Funciona sin cuenta y sin internet; las funciones de IA que necesitan un servicio externo lo indican antes de enviar nada.
 
-**Estado: versión 0.1 de pruebas.** No es equivalente completo a Filmora. La lista exacta de lo hecho, lo parcial y lo pendiente está en [`docs/matriz_cobertura.csv`](docs/matriz_cobertura.csv).
+**Estado: versión 0.1 de pruebas.** Compila en GitHub Actions y su motor pasa una prueba de extremo a extremo en emulador (Android 14); falta probarla en un teléfono real. No es equivalente completo a Filmora. La lista exacta de lo hecho, lo parcial y lo pendiente está en [`docs/matriz_cobertura.csv`](docs/matriz_cobertura.csv).
 
 ## Instalar en el teléfono (Samsung Galaxy S24 Ultra u otro ARM64 con Android 10+)
 
@@ -50,7 +50,7 @@ o define las variables `ZAIRCUT_KEYSTORE`, `ZAIRCUT_STORE_PASSWORD`, `ZAIRCUT_KE
 
 | Ruta | Contenido |
 |---|---|
-| `core/` | Kotlin puro: modelo de proyecto versionado, operaciones de línea de tiempo, deshacer, keyframes, curvas de velocidad, color/LUT, ritmo, subtítulos, GIF, montaje. 44 pruebas. |
+| `core/` | Kotlin puro: modelo de proyecto versionado, operaciones de línea de tiempo, deshacer, keyframes, curvas de velocidad, color/LUT, ritmo, subtítulos, GIF, montaje. 45 pruebas. |
 | `app/src/main/java/com/zaircut/app/engine` | Proyecto → `Composition` de Media3, shaders (croma, máscaras, mosaico), capa de textos, exportación. |
 | `app/.../data` | Proyectos en disco (autoguardado, recuperación, paquetes, respaldo), ajustes y clave cifrada. |
 | `app/.../ui` | Pantallas Compose: inicio, editor, línea de tiempo, paneles, exportación, IA, plantillas, ajustes, recursos. |
