@@ -155,9 +155,9 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
         applyTransform: Boolean,
         fillWithBackground: Boolean = false,
     ): EditedMediaItemSequence {
+        // Explicit track types make Media3 generate silence/blank frames where an item lacks a track
+        // (images, gaps). Do not combine with the deprecated experimentalSetForce*Track(): it throws.
         val b = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
-            .experimentalSetForceAudioTrack(true)
-            .experimentalSetForceVideoTrack(true)
         var cursor = 0L
         for (clip in track.clips.sortedBy { it.startUs }) {
             if (clip.startUs > cursor) {

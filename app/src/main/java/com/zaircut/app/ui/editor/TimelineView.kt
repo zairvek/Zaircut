@@ -107,10 +107,12 @@ fun TimelineView(vm: EditorViewModel, onAddMedia: () -> Unit, modifier: Modifier
         LaunchedEffect(vm.positionUs, vm.pxPerSecond) {
             if (!scroll.isScrollInProgress) scroll.scrollTo((vm.positionUs * pxPerUs).roundToInt())
         }
-        // User scroll -> seek.
+        // User scroll -> seek. Programmatic scrolls (following playback) land exactly on the playhead
+        // position, so only a scroll that diverges from it is treated as the user's.
         LaunchedEffect(scroll, vm.pxPerSecond) {
             snapshotFlow { scroll.value }.collect { v ->
-                if (scroll.isScrollInProgress) {
+                val expected = (vm.positionUs * pxPerUs).roundToInt()
+                if (scroll.isScrollInProgress && kotlin.math.abs(v - expected) > 2) {
                     if (vm.isPlaying) vm.player?.pause()
                     vm.seekTo((v / pxPerUs).toLong())
                 }
