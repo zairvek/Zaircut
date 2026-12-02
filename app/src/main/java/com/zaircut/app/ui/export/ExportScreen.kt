@@ -198,8 +198,9 @@ private fun SettingsForm(vm: ExportViewModel, p: Project, onStart: () -> Unit) {
         val (w, h) = vm.dims()
         val auto = ExportPlanner.recommendedBitrate(w, h, s.fps, s.codec)
         ToggleRow(stringResource(R.string.auto_bitrate), s.videoBitrate == null) { vm.settings = s.copy(videoBitrate = if (it) null else auto) }
-        if (s.videoBitrate != null) {
-            SliderRow(stringResource(R.string.bitrate), s.videoBitrate / 1e6f, 1f..120f, { String.format("%.0f Mbps", it) }) { vm.settings = s.copy(videoBitrate = (it * 1e6).toInt()) }
+        val vb = s.videoBitrate
+        if (vb != null) {
+            SliderRow(stringResource(R.string.bitrate), vb / 1e6f, 1f..120f, { String.format("%.0f Mbps", it) }) { vm.settings = s.copy(videoBitrate = (it * 1e6).toInt()) }
         }
         ToggleRow(stringResource(R.string.stable_mode), s.stableMode) { vm.settings = s.copy(stableMode = it) }
         if (vm.hasHdr) ToggleRow(stringResource(R.string.hdr_to_sdr), s.hdrToSdr) { vm.settings = s.copy(hdrToSdr = it) }

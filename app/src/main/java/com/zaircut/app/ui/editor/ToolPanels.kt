@@ -219,7 +219,7 @@ private fun TextEditPanel(vm: EditorViewModel) {
         label = { Text(stringResource(R.string.second_line)) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
     )
     SectionTitle(stringResource(R.string.dynamic_words))
-    ChipRow(DynamicCaptionMode.entries, t.dynamicMode, { dynamicLabel(it) }) { m ->
+    ChipRow(DynamicCaptionMode.entries, t.dynamicMode, { dynamicLabel(vm, it) }) { m ->
         vm.editClip("dyn") { cl -> cl.copy(text = cl.text?.let { tx -> tx.copy(dynamicMode = m, words = tx.words.ifEmpty { com.zaircut.core.timeline.TimelineOps.distributeWords(tx.text, cl.durationUs) }) }) }
     }
     SectionTitle(stringResource(R.string.highlight_color))
@@ -231,8 +231,7 @@ private fun TextEditPanel(vm: EditorViewModel) {
     }
 }
 
-@Composable
-private fun dynamicLabel(m: DynamicCaptionMode) = stringResource(
+private fun dynamicLabel(vm: EditorViewModel, m: DynamicCaptionMode) = vm.str(
     when (m) {
         DynamicCaptionMode.NONE -> R.string.dyn_none
         DynamicCaptionMode.KARAOKE -> R.string.dyn_karaoke
@@ -277,12 +276,12 @@ private fun AnimationPanel(vm: EditorViewModel) {
     val c = vm.selectedClip ?: return
     val a = c.animation
     SectionTitle(stringResource(R.string.anim_in))
-    ChipRow(TextAnimType.entries, a.inType, { animLabel(it) }) { t -> vm.editClip("animIn") { it.copy(animation = it.animation.copy(inType = t)) } }
+    ChipRow(TextAnimType.entries, a.inType, { animLabel(vm, it) }) { t -> vm.editClip("animIn") { it.copy(animation = it.animation.copy(inType = t)) } }
     SliderRow(stringResource(R.string.duration), a.inDurationUs / 1e6f, 0.1f..3f, { String.format("%.1f s", it) }, vm::endGesture) { v ->
         vm.editClip("animInD", "animInD", false) { it.copy(animation = it.animation.copy(inDurationUs = (v * 1e6).toLong())) }
     }
     SectionTitle(stringResource(R.string.anim_out))
-    ChipRow(TextAnimType.entries, a.outType, { animLabel(it) }) { t -> vm.editClip("animOut") { it.copy(animation = it.animation.copy(outType = t)) } }
+    ChipRow(TextAnimType.entries, a.outType, { animLabel(vm, it) }) { t -> vm.editClip("animOut") { it.copy(animation = it.animation.copy(outType = t)) } }
     SliderRow(stringResource(R.string.duration), a.outDurationUs / 1e6f, 0.1f..3f, { String.format("%.1f s", it) }, vm::endGesture) { v ->
         vm.editClip("animOutD", "animOutD", false) { it.copy(animation = it.animation.copy(outDurationUs = (v * 1e6).toLong())) }
     }
@@ -290,8 +289,7 @@ private fun AnimationPanel(vm: EditorViewModel) {
     ChipRow(LoopAnimType.entries, a.loop, { it.name.lowercase() }) { t -> vm.editClip("loop") { it.copy(animation = it.animation.copy(loop = t)) } }
 }
 
-@Composable
-private fun animLabel(t: TextAnimType) = stringResource(
+private fun animLabel(vm: EditorViewModel, t: TextAnimType) = vm.str(
     when (t) {
         TextAnimType.NONE -> R.string.anim_none
         TextAnimType.FADE -> R.string.anim_fade
@@ -364,7 +362,7 @@ private fun BackgroundPanel(vm: EditorViewModel) {
     val p = vm.project ?: return
     val bg = p.canvas.background
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(vm::setBackgroundImage) }
-    ChipRow(BackgroundMode.entries, bg.mode, { bgLabel(it) }) { m ->
+    ChipRow(BackgroundMode.entries, bg.mode, { bgLabel(vm, it) }) { m ->
         if (m == BackgroundMode.IMAGE && bg.imageAssetId == null) picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         else vm.edit("bgMode") { it.copy(canvas = it.canvas.copy(background = it.canvas.background.copy(mode = m))) }
     }
@@ -377,8 +375,7 @@ private fun BackgroundPanel(vm: EditorViewModel) {
     }
 }
 
-@Composable
-private fun bgLabel(m: BackgroundMode) = stringResource(
+private fun bgLabel(vm: EditorViewModel, m: BackgroundMode) = vm.str(
     when (m) {
         BackgroundMode.COLOR -> R.string.bg_color
         BackgroundMode.IMAGE -> R.string.bg_image

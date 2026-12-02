@@ -28,11 +28,11 @@ import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
-import com.google.common.collect.ImmutableList
 import com.zaircut.core.anim.Keyframes
 import com.zaircut.core.audio.GainEnvelope
 import com.zaircut.core.model.BackgroundMode
@@ -119,7 +119,7 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
         val needsOverlay = p.tracks.any { it.kind == TrackKind.TEXT && !it.hidden && it.clips.isNotEmpty() } ||
             p.progressBar.enabled || (target.watermark && p.watermark.enabled)
         if (needsOverlay) {
-            compositionEffects += OverlayEffect(ImmutableList.of(TimelineOverlay(context, p, target.width, target.height, target.watermark)))
+            compositionEffects += OverlayEffect(listOf<TextureOverlay>(TimelineOverlay(context, p, target.width, target.height, target.watermark)))
         }
 
         val builder = Composition.Builder(sequences)

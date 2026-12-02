@@ -237,11 +237,14 @@ class TimelineOverlay(
             val w = image.width * k
             val h = image.height * k
             canvas.drawBitmap(image, null, RectF(-w / 2, -h / 2, w / 2, h / 2), paint)
-        } else if (!clip.sticker.isNullOrEmpty()) {
-            paint.textSize = sizePx * 0.8f
-            paint.textAlign = Paint.Align.CENTER
-            val fm = paint.fontMetrics
-            canvas.drawText(clip.sticker, 0f, -(fm.ascent + fm.descent) / 2f, paint)
+        } else {
+            val glyph = clip.sticker
+            if (!glyph.isNullOrEmpty()) {
+                paint.textSize = sizePx * 0.8f
+                paint.textAlign = Paint.Align.CENTER
+                val fm = paint.fontMetrics
+                canvas.drawText(glyph, 0f, -(fm.ascent + fm.descent) / 2f, paint)
+            }
         }
         canvas.restore()
     }
