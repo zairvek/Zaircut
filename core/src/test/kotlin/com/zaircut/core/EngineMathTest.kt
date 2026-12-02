@@ -181,6 +181,17 @@ class AudioTest {
     }
 
     @Test
+    fun unityRegionsAreReportedForGainProcessor() {
+        val env = GainEnvelope(1f, 10_000_000, 1_000_000, 1_000_000, listOf(4_000_000L..6_000_000L), 0.2f, attackUs = 250_000)
+        assertEquals(null, env.unityUntilUs(500_000))
+        assertEquals(3_750_000L, env.unityUntilUs(1_000_000))
+        assertEquals(null, env.unityUntilUs(5_000_000))
+        assertEquals(9_000_000L, env.unityUntilUs(7_000_000))
+        assertEquals(Long.MAX_VALUE, GainEnvelope(1f, 5_000_000, 0, 0).unityUntilUs(0))
+        assertEquals(null, GainEnvelope(0.5f, 5_000_000, 0, 0).unityUntilUs(0))
+    }
+
+    @Test
     fun voiceActivityFindsSpeech() {
         val sr = 16000
         val s = FloatArray(sr * 4)

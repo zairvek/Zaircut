@@ -104,10 +104,11 @@ jobs:
           script: |
             ./gradlew :app:connectedDebugAndroidTest --stacktrace || echo failed > e2e_failed.txt
             mkdir -p evidence
-            adb pull /sdcard/Android/data/com.zaircut.app.debug/files/evidence evidence/ || true
+            adb pull /sdcard/Download/ZairCutE2E evidence/ || true
             adb logcat -d -s ZairCutE2E:I > evidence/logcat_e2e.txt || true
-            adb logcat -d -t 3000 > evidence/logcat_full.txt || true
-            grep -E "ZairCutE2E|Transformer|VideoFrameProcessor|Compositor|ExportException|AndroidRuntime|IllegalState|IllegalArgument|Caused by|at androidx.media3" evidence/logcat_full.txt | tail -250 || true
+            adb logcat -d > /tmp/logcat_full.txt || true
+            grep -E "ZairCutE2E|TestRunner|Transformer|VideoFrameProcessor|Compositor|ExportException|AndroidRuntime|IllegalState|IllegalArgument|Caused by|at androidx.media3|at com.zaircut" /tmp/logcat_full.txt | tail -400 > evidence/logcat_relevant.txt || true
+            tail -150 evidence/logcat_relevant.txt || true
 
       - name: Publish evidence as a release (readable without artifact access)
         if: always()

@@ -83,6 +83,33 @@ class EndToEndTest {
         android.util.Log.i("ZairCutE2E", line)
     }
 
+    /**
+     * Copies results to Download/ZairCutE2E through MediaStore: those files survive the uninstall
+     * that the test runner does at the end, so CI can pull them with adb.
+     */
+    @org.junit.After
+    fun publishEvidence() {
+        val resolver = ctx.contentResolver
+        val coll = android.provider.MediaStore.Downloads.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        dir.listFiles()?.filter { it.isFile && it.name.matches(Regex("^(\\d\\d_|diag_|report).*")) }?.forEach { f ->
+            try {
+                resolver.delete(coll, "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf(f.name))
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, f.name)
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/ZairCutE2E")
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(coll, values) ?: return@forEach
+                resolver.openOutputStream(uri)?.use { os -> f.inputStream().use { it.copyTo(os) } }
+                values.clear()
+                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (e: Exception) {
+                android.util.Log.w("ZairCutE2E", "evidence copy failed for ${f.name}: $e")
+            }
+        }
+    }
+
     private fun png(name: String, color: Int, label: String, w: Int = 640, h: Int = 360): MediaAsset {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)

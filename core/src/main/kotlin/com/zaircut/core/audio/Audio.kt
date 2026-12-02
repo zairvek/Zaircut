@@ -275,6 +275,25 @@ class GainEnvelope(
         return f
     }
 
+    /**
+     * If the gain is exactly 1 at [relUs], returns the exclusive end of that unity region
+     * ([Long.MAX_VALUE] = until the end of the clip); otherwise null. Media3's GainProcessor
+     * requires this boundary whenever the gain is 1.
+     */
+    fun unityUntilUs(relUs: Long): Long? {
+        if (gainAt(relUs) != 1f) return null
+        var end = Long.MAX_VALUE
+        if (fadeInUs > 0 && relUs < fadeInUs) return null
+        if (fadeOutUs > 0) end = minOf(end, durationUs - fadeOutUs)
+        if (duckGain < 1f) {
+            for (r in duckRanges) {
+                val start = r.first - attackUs
+                if (start > relUs) end = minOf(end, start)
+            }
+        }
+        return if (end <= relUs) null else end
+    }
+
     val isUnity: Boolean get() = volume == 1f && fadeInUs == 0L && fadeOutUs == 0L && (duckRanges.isEmpty() || duckGain >= 1f)
 
     companion object {

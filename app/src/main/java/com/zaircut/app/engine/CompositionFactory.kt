@@ -296,7 +296,11 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
         override fun getGainFactorAtSamplePosition(samplePosition: Long, sampleRate: Int): Float =
             env.gainAt(samplePosition * 1_000_000L / sampleRate).coerceIn(0f, 1f)
 
-        override fun isUnityUntil(samplePosition: Long, sampleRate: Int): Long = C.TIME_UNSET
+        override fun isUnityUntil(samplePosition: Long, sampleRate: Int): Long {
+            val end = env.unityUntilUs(samplePosition * 1_000_000L / sampleRate) ?: return C.TIME_UNSET
+            if (end == Long.MAX_VALUE) return C.TIME_END_OF_SOURCE
+            return maxOf(samplePosition + 1, end * sampleRate / 1_000_000L)
+        }
     }
 
     /** Voice = tracks holding voiceover / TTS material (by asset origin). */
