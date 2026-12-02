@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original ZairCut mark: a "Z" made of two film strips cut by a diagonal blade. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FF3D6E" android:pathData="M30,34 L78,34 L78,44 L30,44 Z" />
+    <path android:fillColor="#00C2B8" android:pathData="M30,64 L78,64 L78,74 L30,74 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M70,44 L80,44 L38,64 L28,64 Z" />
+    <path android:fillColor="#14161C" android:pathData="M34,37 h4 v4 h-4z M44,37 h4 v4 h-4z M54,37 h4 v4 h-4z M64,37 h4 v4 h-4z" />
+    <path android:fillColor="#14161C" android:pathData="M40,67 h4 v4 h-4z M50,67 h4 v4 h-4z M60,67 h4 v4 h-4z M70,67 h4 v4 h-4z" />
+</vector>
