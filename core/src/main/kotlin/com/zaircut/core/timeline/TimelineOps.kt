@@ -36,9 +36,58 @@ object TimelineOps {
 
     fun normalize(p: Project): Project {
         val ordered = orderTracks(p.tracks.map { t ->
-            if (t.kind == TrackKind.MAIN) pack(t) else t.copy(clips = t.clips.sortedBy { it.startUs })
+            if (t.kind == TrackKind.MAIN) {
+                // Only main-track clips after the first one can have an entry transition.
+                val packed = pack(t)
+                if (packed.clips.firstOrNull()?.transitionIn == null) packed
+                else packed.copy(clips = packed.clips.mapIndexed { i, c -> if (i == 0) c.copy(transitionIn = null) else c })
+            } else {
+                val sorted = t.clips.sortedBy { it.startUs }
+                t.copy(clips = if (sorted.any { it.transitionIn != null }) sorted.map { it.copy(transitionIn = null) } else sorted)
+            }
         })
         return p.copy(tracks = ordered)
+    }
+
+    /** A transition between two consecutive main-track clips, with its duration clamped to fit both. */
+    data class TransitionWindow(
+        val type: String,
+        val cutUs: Long,
+        val durationUs: Long,
+        val prevClipId: String,
+        val nextClipId: String,
+    ) {
+        val startUs: Long get() = cutUs - durationUs / 2
+        val endUs: Long get() = cutUs + durationUs / 2
+
+        /** Progress 0..1 across the whole transition at timeline time [t]. */
+        fun progress(t: Long): Float = ((t - startUs).toFloat() / durationUs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+    }
+
+    fun transitionWindows(p: Project): List<TransitionWindow> {
+        val clips = p.mainTrack.clips
+        val out = ArrayList<TransitionWindow>()
+        for (i in 1 until clips.size) {
+            val tr = clips[i].transitionIn ?: continue
+            val prev = clips[i - 1]
+            val d = minOf(tr.durationUs, prev.durationUs, clips[i].durationUs)
+            if (d >= 40_000L) out += TransitionWindow(tr.type, clips[i].startUs, d, prev.id, clips[i].id)
+        }
+        return out
+    }
+
+    /** Sets (or clears with null) the entry transition of a main-track clip. */
+    fun setTransition(p: Project, clipId: String, transition: com.zaircut.core.model.Transition?): Project {
+        val main = p.mainTrack
+        val idx = main.clips.indexOfFirst { it.id == clipId }
+        if (idx <= 0) return p
+        return replaceTrack(p, main.copy(clips = main.clips.map { if (it.id == clipId) it.copy(transitionIn = transition) else it }))
+    }
+
+    /** Applies the same transition to every cut of the main track (null removes all). */
+    fun setTransitionAll(p: Project, transition: com.zaircut.core.model.Transition?): Project {
+        val main = p.mainTrack
+        return replaceTrack(p, main.copy(clips = main.clips.mapIndexed { i, c -> if (i == 0) c else c.copy(transitionIn = transition) }))
     }
 
     private fun orderTracks(tracks: List<Track>): List<Track> {
@@ -207,7 +256,7 @@ object TimelineOps {
                 animation = clip.animation.copy(outType = TextAnimType.NONE),
                 text = clip.text?.let { it.copy(words = it.words.filter { w -> w.startUs < rel }.map { w -> w.copy(endUs = minOf(w.endUs, rel)) }) })
             val right = clip.copy(id = newId(), startUs = atUs, sourceInUs = 0L, sourceOutUs = clip.durationUs - rel, keyframes = rightKf,
-                fadeInUs = 0L, animation = clip.animation.copy(inType = TextAnimType.NONE),
+                fadeInUs = 0L, animation = clip.animation.copy(inType = TextAnimType.NONE), transitionIn = null,
                 text = clip.text?.let { it.copy(words = it.words.filter { w -> w.endUs > rel }.map { w -> w.copy(startUs = (w.startUs - rel).coerceAtLeast(0L), endUs = w.endUs - rel) }) })
             left to right
         } else {
@@ -216,8 +265,9 @@ object TimelineOps {
             val leftCurve = if (clip.speedCurve.size >= 2) SpeedCurve.slice(clip.speedCurve, 0f, frac) else emptyList()
             val rightCurve = if (clip.speedCurve.size >= 2) SpeedCurve.slice(clip.speedCurve, frac, 1f) else emptyList()
             val left = clip.copy(sourceOutUs = srcSplit, speedCurve = leftCurve, keyframes = leftKf, fadeOutUs = 0L)
-            val right = clip.copy(id = newId(), startUs = atUs, sourceInUs = srcSplit, speedCurve = rightCurve, keyframes = rightKf, fadeInUs = 0L)
-            left to right
+            val right = clip.copy(id = newId(), startUs = atUs, sourceInUs = srcSplit, speedCurve = rightCurve, keyframes = rightKf, fadeInUs = 0L,
+                transitionIn = null, animation = clip.animation.copy(inType = TextAnimType.NONE))
+            left.copy(animation = clip.animation.copy(outType = TextAnimType.NONE)) to right
         }
     }
 

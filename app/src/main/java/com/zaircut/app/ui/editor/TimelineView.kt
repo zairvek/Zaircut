@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Visibility
@@ -242,6 +243,26 @@ private fun TrackLane(p: Project, t: Track, vm: EditorViewModel, pxPerUs: Float,
             }
         }
         t.clips.forEach { c -> ClipBlock(p, t, c, vm, pxPerUs, half, with(density) { h.toPx() }) }
+        if (t.kind == TrackKind.MAIN) {
+            // Transition buttons on every cut of the main track.
+            t.clips.forEachIndexed { i, c ->
+                if (i == 0) return@forEachIndexed
+                val has = c.transitionIn != null
+                val sizePx = with(density) { 24.dp.toPx() }
+                Box(
+                    Modifier.zIndex(3f)
+                        .offset { IntOffset((half + c.startUs * pxPerUs - sizePx / 2f).roundToInt(), ((with(density) { h.toPx() } - sizePx) / 2f).roundToInt()) }
+                        .size(24.dp).clip(RoundedCornerShape(6.dp))
+                        .background(if (has) MaterialTheme.colorScheme.primary else Color.White)
+                        .border(1.dp, Color.Black.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                        .clickable { vm.openTransitionAt(c.id) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(if (has) Icons.Filled.Compare else Icons.Filled.Add, contentDescription = stringResource(R.string.tool_transition),
+                        tint = if (has) Color.White else Color.Black, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
     }
 }
 

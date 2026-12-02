@@ -145,7 +145,7 @@ fun ResourcesScreen(onBack: () -> Unit) {
                     scope.launch(Dispatchers.IO) {
                         container.thumbnails.clear()
                         container.luts.clear()
-                        TimelineOverlay.clearCaches()
+                        com.zaircut.app.engine.OverlayRenderer.clearCaches()
                         context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
                         refresh++
                     }

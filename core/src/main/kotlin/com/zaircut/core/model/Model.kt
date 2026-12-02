@@ -41,13 +41,19 @@ data class MediaAsset(
     val displayHeight: Int get() = if (rotationDegrees % 180 != 0) width else height
 }
 
-enum class BackgroundMode { COLOR, IMAGE, BLUR }
+enum class BackgroundMode { COLOR, IMAGE, BLUR, GRADIENT, PATTERN }
 
 data class Background(
     val mode: BackgroundMode = BackgroundMode.COLOR,
     val color: Int = 0xFF000000.toInt(),
     val imageAssetId: String? = null,
     val blurSigma: Float = 30f,
+    /** Second color for gradients and patterns. */
+    val color2: Int = 0xFF333333.toInt(),
+    /** Gradient direction in degrees (0 = left to right, 90 = top to bottom). */
+    val angle: Float = 90f,
+    /** Pattern id from the app catalog (dots, stripes, grid, checker...). */
+    val pattern: String? = null,
 )
 
 data class Canvas(
@@ -159,6 +165,9 @@ enum class BlendMode { NORMAL, SCREEN, MULTIPLY, OVERLAY, LIGHTEN, DARKEN }
 
 enum class TextAlign { LEFT, CENTER, RIGHT }
 
+/** Shape of the text background: one box, square box, pill, or one box per line. */
+enum class BgShape { ROUNDED, SQUARE, PILL, LINES }
+
 data class TextStyle(
     val fontFamily: String = "sans-serif",
     val fontAssetId: String? = null,
@@ -176,10 +185,30 @@ data class TextStyle(
     val lineSpacing: Float = 1f,
     val align: TextAlign = TextAlign.CENTER,
     val maxWidth: Float = 0.9f,
+    /** Bottom color of a vertical gradient fill; 0 = solid [color]. */
+    val gradientColor: Int = 0,
+    /** Glow (blur shadow without offset) color and radius relative to the text size; 0 = off. */
+    val glowColor: Int = 0,
+    val glowRadius: Float = 0f,
+    val bgShape: BgShape = BgShape.ROUNDED,
+    /** Hard (unblurred) shadow offset relative to text size, drawn down-right in [shadowColor]; 0 = off. */
+    val shadowOffset: Float = 0f,
+    val uppercase: Boolean = false,
+    val underline: Boolean = false,
+    /** Id of the style preset last applied (UI hint only). */
+    val presetId: String? = null,
 )
 
-enum class TextAnimType { NONE, FADE, SLIDE_UP, SLIDE_DOWN, SLIDE_LEFT, SLIDE_RIGHT, ZOOM, TYPEWRITER }
-enum class LoopAnimType { NONE, PULSE, BOUNCE, WIGGLE }
+/** Entry/exit animations. Used by texts, stickers and (except TYPEWRITER) by video and image clips. */
+enum class TextAnimType {
+    NONE, FADE, SLIDE_UP, SLIDE_DOWN, SLIDE_LEFT, SLIDE_RIGHT, ZOOM, TYPEWRITER,
+    POP, BOUNCE, DROP, SPIN, FLIP, WIPE, BLUR, GLITCH, FLICKER, ZOOM_OUT, ROLL,
+}
+
+enum class LoopAnimType {
+    NONE, PULSE, BOUNCE, WIGGLE,
+    SWING, FLOAT, SHAKE, SPIN, HEARTBEAT, BLINK, FLICKER, GLITCH, BREATHE, KEN_BURNS_IN, KEN_BURNS_OUT,
+}
 
 data class Animation(
     val inType: TextAnimType = TextAnimType.NONE,
@@ -213,6 +242,28 @@ data class TextContent(
 
 enum class ClipKind { VIDEO, IMAGE, AUDIO, TEXT, STICKER }
 
+/**
+ * Video effect on a visual clip. [type] is an id from the app's effect catalog; unknown ids are kept
+ * in the file and ignored when rendering, so newer projects still open.
+ */
+data class ClipEffect(
+    val type: String,
+    /** 0..1 */
+    val intensity: Float = 0.6f,
+    /** Animation speed multiplier for time-based effects. */
+    val speed: Float = 1f,
+)
+
+/**
+ * Transition from the previous main-track clip into this one. It is rendered without overlap: the
+ * first half on the tail of the previous clip and the second half on the head of this clip, so the
+ * timeline length does not change.
+ */
+data class Transition(
+    val type: String,
+    val durationUs: Long = 600_000L,
+)
+
 data class Clip(
     val id: String = newId(),
     val kind: ClipKind,
@@ -244,9 +295,13 @@ data class Clip(
     val mosaic: Mosaic = Mosaic(),
     val blend: BlendMode = BlendMode.NORMAL,
     val text: TextContent? = null,
-    /** Emoji or short glyph for STICKER clips without an image asset. */
+    /** Emoji, short glyph, or "vec:<id>" for the app's own vector stickers. */
     val sticker: String? = null,
     val label: String? = null,
+    val effects: List<ClipEffect> = emptyList(),
+    val transitionIn: Transition? = null,
+    /** Main color of vector stickers; 0 = the sticker's own colors. */
+    val stickerColor: Int = 0,
 ) {
     val sourceDurationUs: Long get() = (sourceOutUs - sourceInUs).coerceAtLeast(0L)
 

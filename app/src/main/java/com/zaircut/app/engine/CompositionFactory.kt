@@ -35,7 +35,14 @@ import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import com.zaircut.core.anim.Keyframes
 import com.zaircut.core.audio.GainEnvelope
+import com.zaircut.core.model.Animation
 import com.zaircut.core.model.BackgroundMode
+import com.zaircut.core.model.ChromaKey
+import com.zaircut.core.model.LoopAnimType
+import com.zaircut.core.model.Mask
+import com.zaircut.core.model.Mosaic
+import com.zaircut.core.model.TextAnimType
+import com.zaircut.core.timeline.TimelineOps
 import com.zaircut.core.model.Clip
 import com.zaircut.core.model.ClipKind
 import com.zaircut.core.model.MaskShape
@@ -75,6 +82,15 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
 
     class Built(val composition: Composition, val multiLayer: Boolean, val durationUs: Long)
 
+    /** Per-build context: the snapshot, the optional live state (preview only) and derived data. */
+    private class Ctx(val p: Project, val target: Target, val live: LiveState?, val multi: Boolean) {
+        val windows: List<TimelineOps.TransitionWindow> = TimelineOps.transitionWindows(p)
+
+        /** Latest version of a clip: live in the preview, the snapshot in exports. */
+        fun cur(clip: Clip): Clip = live?.clip(clip.id) ?: clip
+        fun hidden(clip: Clip): Boolean = live?.hiddenClipId == clip.id
+    }
+
     fun isMultiLayer(p: Project): Boolean {
         val overlays = p.tracks.any { it.kind == TrackKind.OVERLAY && !it.hidden && it.clips.isNotEmpty() }
         val bg = p.canvas.background
@@ -86,11 +102,33 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
         return overlays || customBg || mainNeedsAlpha
     }
 
-    fun build(p: Project, target: Target): Built {
+    /**
+     * What the composition structure depends on. When two projects have the same key, the preview
+     * can keep its composition and only refresh the frame (values are read from [LiveState]).
+     */
+    fun structureKey(p: Project): Any {
+        val visual = p.tracks.filter { it.kind != TrackKind.TEXT }.map { t ->
+            t.copy(name = "", clips = t.clips.map { c ->
+                c.copy(
+                    transform = Transform(), keyframes = emptyList(), animation = Animation(), text = null, label = null, sticker = null,
+                    stickerColor = 0, mask = Mask(shape = c.mask.shape), chroma = ChromaKey(enabled = c.chroma.enabled),
+                    mosaic = Mosaic(enabled = c.mosaic.enabled), effects = c.effects.map { it.copy(intensity = 0f, speed = 1f) },
+                )
+            })
+        }
+        val animShaders = p.tracks.filter { it.kind != TrackKind.TEXT }.flatMap { t -> t.clips.map { needsAnimShader(it.animation) } }
+        return listOf(isMultiLayer(p), needsOverlay(p, false), p.canvas, p.assets, visual, animShaders, p.ducking)
+    }
+
+    private fun needsOverlay(p: Project, watermark: Boolean): Boolean =
+        p.tracks.any { it.kind == TrackKind.TEXT && it.clips.isNotEmpty() } || p.progressBar.enabled || (watermark && p.watermark.enabled)
+
+    fun build(p: Project, target: Target, live: LiveState? = null): Built {
         val total = p.durationUs.coerceAtLeast(500_000L)
         if (target.audioOnly) return Built(buildAudioOnly(p, total), false, total)
 
         val multi = isMultiLayer(p)
+        val ctx = Ctx(p, target, live, multi)
         val sequences = ArrayList<EditedMediaItemSequence>()
         val layerTracks = ArrayList<Track?>() // per video sequence: the timeline track (null = always visible / invisible clock)
         val alwaysHidden = HashSet<Int>()
@@ -100,15 +138,15 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
             layerTracks += null
             alwaysHidden += 0
             for (t in p.tracks.filter { it.kind == TrackKind.OVERLAY && !it.hidden && it.clips.isNotEmpty() }) {
-                sequences += visualTrackSequence(p, t, total, target, applyTransform = true)
+                sequences += visualTrackSequence(ctx, t, total)
                 layerTracks += t
             }
-            sequences += visualTrackSequence(p, p.mainTrack, total, target, applyTransform = true)
+            sequences += visualTrackSequence(ctx, p.mainTrack, total)
             layerTracks += p.mainTrack
             sequences += backgroundSequence(p, total, target)
             layerTracks += null
         } else {
-            sequences += visualTrackSequence(p, p.mainTrack, total, target, applyTransform = true, fillWithBackground = true)
+            sequences += visualTrackSequence(ctx, p.mainTrack, total, fillWithBackground = true)
             layerTracks += null
         }
         for (t in p.tracks.filter { it.kind == TrackKind.AUDIO && it.clips.isNotEmpty() }) {
@@ -116,29 +154,29 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
         }
 
         val compositionEffects = ArrayList<Effect>()
-        val needsOverlay = p.tracks.any { it.kind == TrackKind.TEXT && !it.hidden && it.clips.isNotEmpty() } ||
-            p.progressBar.enabled || (target.watermark && p.watermark.enabled)
-        if (needsOverlay) {
-            compositionEffects += OverlayEffect(listOf<TextureOverlay>(TimelineOverlay(context, p, target.width, target.height, target.watermark)))
+        if (needsOverlay(p, target.watermark)) {
+            compositionEffects += OverlayEffect(listOf<TextureOverlay>(TimelineOverlay(context, p, target.width, target.height, target.watermark, live)))
         }
 
         val builder = Composition.Builder(sequences)
             .setEffects(Effects(emptyList<AudioProcessor>(), compositionEffects))
             .setHdrMode(if (target.hdrToSdr || multi) Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL else Composition.HDR_MODE_KEEP_HDR)
-        if (multi) builder.setVideoCompositorSettings(compositorSettings(target, layerTracks, alwaysHidden))
+        if (multi) builder.setVideoCompositorSettings(compositorSettings(ctx, layerTracks, alwaysHidden))
         return Built(builder.build(), multi, total)
     }
 
     // ------------------------------------------------------------------ compositor
 
-    private fun compositorSettings(target: Target, layers: List<Track?>, hidden: Set<Int>): VideoCompositorSettings =
+    private fun compositorSettings(ctx: Ctx, layers: List<Track?>, hidden: Set<Int>): VideoCompositorSettings =
         object : VideoCompositorSettings {
-            override fun getOutputSize(inputSizes: List<Size>): Size = Size(target.width, target.height)
+            override fun getOutputSize(inputSizes: List<Size>): Size = Size(ctx.target.width, ctx.target.height)
 
             override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
                 if (inputId in hidden) return ALPHA_ZERO
                 val track = layers.getOrNull(inputId) ?: return OPAQUE // background
-                val clip = track.clipAt(presentationTimeUs) ?: return ALPHA_ZERO
+                val snap = track.clipAt(presentationTimeUs) ?: return ALPHA_ZERO
+                if (ctx.hidden(snap)) return ALPHA_ZERO
+                val clip = ctx.cur(snap)
                 val tr = Keyframes.evaluate(clip.keyframes, presentationTimeUs - clip.startUs, clip.transform)
                 val a = tr.opacity.coerceIn(0f, 1f)
                 return if (a >= 0.999f) OPAQUE else StaticOverlaySettings.Builder().setAlphaScale(a).build()
@@ -148,13 +186,13 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
     // ------------------------------------------------------------------ sequences
 
     private fun visualTrackSequence(
-        p: Project,
+        ctx: Ctx,
         track: Track,
         total: Long,
-        target: Target,
-        applyTransform: Boolean,
         fillWithBackground: Boolean = false,
     ): EditedMediaItemSequence {
+        val p = ctx.p
+        val target = ctx.target
         // Explicit track types make Media3 generate silence/blank frames where an item lacks a track
         // (images, gaps). Do not combine with the deprecated experimentalSetForce*Track(): it throws.
         val b = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO))
@@ -164,7 +202,7 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
                 if (fillWithBackground) b.addItem(solidItem(p.canvas.background.color, clip.startUs - cursor, target, false))
                 else b.addGap(clip.startUs - cursor)
             }
-            val item = visualItem(p, track, clip, target, applyTransform)
+            val item = visualItem(ctx, track, clip)
             if (item != null) b.addItem(item) else b.addGap(clip.durationUs.coerceAtLeast(1L))
             cursor = clip.startUs + clip.durationUs
         }
@@ -175,7 +213,9 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
         return b.build()
     }
 
-    private fun visualItem(p: Project, track: Track, clip: Clip, target: Target, applyTransform: Boolean): EditedMediaItem? {
+    private fun visualItem(ctx: Ctx, track: Track, clip: Clip): EditedMediaItem? {
+        val p = ctx.p
+        val target = ctx.target
         val asset = p.asset(clip.assetId) ?: return null
         if (track.hidden) return solidItem(0xFF000000.toInt(), clip.durationUs, target, false)
         val video = ArrayList<Effect>()
@@ -186,12 +226,17 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
             video += ScaleAndRotateTransformation.Builder().setScale(if (clip.flipH) -1f else 1f, if (clip.flipV) -1f else 1f).build()
         }
         if (!clip.color.isNeutral) video += luts.lutEffect(clip.color, clip.color.lutAssetId?.let { p.asset(it)?.uri })
-        if (clip.chroma.enabled) video += ShaderEffect.chroma(clip.chroma)
-        if (clip.mosaic.enabled) video += ShaderEffect.mosaic(clip.mosaic)
-        if (clip.mask.shape != MaskShape.NONE) video += ShaderEffect.mask(clip.mask)
+        if (clip.chroma.enabled) video += ShaderEffect.chroma { ctx.cur(clip).chroma }
+        if (clip.mosaic.enabled) video += ShaderEffect.mosaic { ctx.cur(clip).mosaic }
+        if (clip.mask.shape != MaskShape.NONE) video += ShaderEffect.mask { ctx.cur(clip).mask }
         video += Presentation.createForWidthAndHeight(target.width, target.height, Presentation.LAYOUT_SCALE_TO_FIT)
-        if (applyTransform && (clip.keyframes.isNotEmpty() || !clip.transform.isIdentityPlacement())) {
-            video += transformEffect(clip, target)
+        clip.effects.forEachIndexed { i, fx -> effectShader(ctx, clip, i, fx.type)?.let { video += it } }
+        if (needsAnimShader(clip.animation)) video += animShader(ctx, clip)
+        if (ctx.live != null || clip.keyframes.isNotEmpty() || !clip.transform.isIdentityPlacement() || Keyframes.hasAnimation(clip.animation)) {
+            video += transformEffect(ctx, clip)
+        }
+        if (track.kind == TrackKind.MAIN) {
+            for (w in ctx.windows) if (w.prevClipId == clip.id || w.nextClipId == clip.id) transitionShader(w)?.let { video += it }
         }
 
         val audio = audioProcessors(p, track, clip)
@@ -209,6 +254,46 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
                 .build()
 
             MediaType.AUDIO -> null
+        }
+    }
+
+    // ------------------------------------------------------------------ effects, animation, transitions
+
+    private fun needsAnimShader(a: Animation): Boolean {
+        val special = setOf(TextAnimType.WIPE, TextAnimType.BLUR, TextAnimType.GLITCH)
+        return Keyframes.affectsAlpha(a) || a.inType in special || a.outType in special || a.loop == LoopAnimType.GLITCH
+    }
+
+    /** Effect [index] of the clip; intensity and speed are read live. Time is relative to the clip. */
+    private fun effectShader(ctx: Ctx, clip: Clip, index: Int, type: String): ShaderEffect? {
+        val src = FxShaders.EFFECTS[type] ?: return null
+        return ShaderEffect(src) { t ->
+            val c = ctx.cur(clip)
+            val fx = c.effects.getOrNull(index) ?: clip.effects[index]
+            val rel = (t - c.startUs).coerceAtLeast(0L) / 1_000_000f
+            mapOf("uTime" to floatArrayOf(rel * fx.speed), "uIntensity" to floatArrayOf(fx.intensity.coerceIn(0f, 1f)))
+        }
+    }
+
+    private fun animShader(ctx: Ctx, clip: Clip): ShaderEffect {
+        val multi = if (ctx.multi) 1f else 0f
+        return ShaderEffect(FxShaders.ANIM) { t ->
+            val c = ctx.cur(clip)
+            val s = Keyframes.animState(c.animation, t - c.startUs, c.durationUs)
+            mapOf(
+                "uAlpha" to floatArrayOf(s.alphaMul), "uBlur" to floatArrayOf(s.blur), "uGlitch" to floatArrayOf(s.glitch),
+                "uWipe" to floatArrayOf(s.wipe), "uMulti" to floatArrayOf(multi),
+            )
+        }
+    }
+
+    private fun transitionShader(w: TimelineOps.TransitionWindow): ShaderEffect? {
+        val (id, dir) = FxShaders.transitionShader(w.type) ?: return null
+        val src = FxShaders.TRANSITIONS[id] ?: return null
+        val inactive = mapOf("uActive" to floatArrayOf(0f))
+        return ShaderEffect(src) { t ->
+            if (t < w.startUs || t > w.endUs) inactive
+            else mapOf("uActive" to floatArrayOf(1f), "uProgress" to floatArrayOf(w.progress(t)), "uDir" to dir)
         }
     }
 
@@ -248,20 +333,25 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
     }
 
     /**
-     * Keyframed position/scale/rotation in canvas NDC space. Effects receive sequence timestamps,
-     * which equal timeline time because every sequence is laid out with gaps from time 0.
+     * Keyframed position/scale/rotation plus in/out/loop animation, in canvas NDC space. Effects
+     * receive sequence timestamps, which equal timeline time because every sequence is laid out with
+     * gaps from time 0. In the preview the clip is read live; a hidden clip collapses to nothing.
      */
-    private fun transformEffect(clip: Clip, target: Target): MatrixTransformation {
-        val aspect = target.width.toFloat() / target.height
+    private fun transformEffect(ctx: Ctx, clip: Clip): MatrixTransformation {
+        val aspect = ctx.target.width.toFloat() / ctx.target.height
         return MatrixTransformation { presentationTimeUs ->
-            val rel = (presentationTimeUs - clip.startUs).coerceAtLeast(0L)
-            val tr = Keyframes.evaluate(clip.keyframes, rel, clip.transform)
+            val c = ctx.cur(clip)
+            if (ctx.hidden(clip)) return@MatrixTransformation Matrix().apply { setScale(1e-4f, 1e-4f) }
+            val rel = (presentationTimeUs - c.startUs).coerceAtLeast(0L)
+            val tr = Keyframes.evaluate(c.keyframes, rel, c.transform)
+            val a = Keyframes.animState(c.animation, rel, c.durationUs)
+            val sc = tr.scale * a.scaleMul
             Matrix().apply {
-                postScale(tr.scale, tr.scale)
+                postScale(sc * a.scaleXMul, sc)
                 postScale(aspect, 1f)
-                postRotate(-tr.rotation)
+                postRotate(-(tr.rotation + a.rotationAdd))
                 postScale(1f / aspect, 1f)
-                postTranslate(tr.x, tr.y)
+                postTranslate(tr.x + a.dx, tr.y + a.dy)
             }
         }
     }
@@ -363,6 +453,16 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
         val bg = p.canvas.background
         return when (bg.mode) {
             BackgroundMode.COLOR -> solidSequence(bg.color, total, target, transparent = false)
+            BackgroundMode.GRADIENT, BackgroundMode.PATTERN -> {
+                val file = generatedBackgroundFile(bg, target.width, target.height)
+                EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO)).addItem(
+                    EditedMediaItem.Builder(MediaItem.Builder().setUri(Uri.fromFile(file)).setImageDurationMs((total / 1000).coerceAtLeast(1)).build())
+                        .setDurationUs(total).setFrameRate(target.fps)
+                        .setEffects(Effects(emptyList<AudioProcessor>(), listOf(
+                            Presentation.createForWidthAndHeight(target.width, target.height, Presentation.LAYOUT_STRETCH_TO_FIT))))
+                        .build(),
+                ).build()
+            }
             BackgroundMode.IMAGE -> {
                 val asset = p.asset(bg.imageAssetId)
                 if (asset == null) solidSequence(bg.color, total, target, false)
@@ -417,6 +517,21 @@ class CompositionFactory(private val context: Context, private val luts: LutCach
             .setEffects(Effects(emptyList<AudioProcessor>(), listOf(
                 Presentation.createForWidthAndHeight(target.width, target.height, Presentation.LAYOUT_STRETCH_TO_FIT))))
             .build()
+    }
+
+    /** Gradient/pattern backgrounds are rendered once per setting and size, then used as an image. */
+    private fun generatedBackgroundFile(bg: com.zaircut.core.model.Background, w: Int, h: Int): File {
+        val dir = File(context.cacheDir, "bg").apply { mkdirs() }
+        val key = listOf(bg.mode, bg.color, bg.color2, bg.angle, bg.pattern, w, h).joinToString("_").hashCode()
+        val f = File(dir, "bg_" + Integer.toHexString(key) + ".png")
+        if (!f.exists()) {
+            val bmp = BackgroundArt.render(bg, w, h)
+            val tmp = File(dir, f.name + ".tmp")
+            FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+            tmp.renameTo(f)
+        }
+        return f
     }
 
     private fun solidColorFile(argb: Int): File {

@@ -410,4 +410,263 @@ class EndToEndTest {
             assertTrue(done.sizeBytes > 1000)
         }
     }
+
+    // ------------------------------------------------------------------ 0.2: variety + direct manipulation
+
+    /** Compiles every effect/transition/animation shader with a real GL ES context. */
+    @Test
+    fun f_allShadersCompile() {
+        val display = androidx.media3.common.util.GlUtil.getDefaultEglDisplay()
+        val context = androidx.media3.common.util.GlUtil.createEglContext(display)
+        androidx.media3.common.util.GlUtil.createFocusedPlaceholderEglSurface(context, display)
+        val failures = ArrayList<String>()
+        val all = com.zaircut.app.engine.FxShaders.all() + mapOf(
+            "chroma" to com.zaircut.app.engine.ShaderEffect.CHROMA, "mask" to com.zaircut.app.engine.ShaderEffect.MASK,
+            "mosaic" to com.zaircut.app.engine.ShaderEffect.MOSAIC,
+        )
+        try {
+            for ((name, src) in all) {
+                try {
+                    androidx.media3.common.util.GlProgram(com.zaircut.app.engine.ShaderEffect.VERTEX_SHADER, src).delete()
+                } catch (e: Exception) {
+                    failures += "$name: ${e.message}"
+                }
+            }
+        } finally {
+            androidx.media3.common.util.GlUtil.destroyEglContext(display, context)
+        }
+        log("10 shaders: ${all.size} compiled, failures=${failures.size}")
+        failures.forEach { log("10 shader FAILED $it") }
+        assertTrue("Shaders failed: $failures", failures.isEmpty())
+    }
+
+    private fun sheet(name: String, frames: List<Bitmap>, cols: Int, labels: List<String>) {
+        val cw = frames.first().width / 2
+        val ch = frames.first().height / 2
+        val rows = (frames.size + cols - 1) / cols
+        val out = Bitmap.createBitmap(cw * cols, (ch + 28) * rows, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawColor(Color.rgb(20, 20, 24))
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 18f }
+        frames.forEachIndexed { i, f ->
+            val x = (i % cols) * cw
+            val y = (i / cols) * (ch + 28)
+            c.drawBitmap(f, null, android.graphics.Rect(x, y + 28, x + cw, y + 28 + ch), null)
+            c.drawText(labels.getOrElse(i) { "" }, x + 6f, y + 20f, tp)
+        }
+        FileOutputStream(File(dir, name)).use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    fun g_effectsTransitionsStylesAndStickersExport() {
+        val colors = listOf(Color.rgb(220, 60, 60), Color.rgb(60, 180, 90), Color.rgb(60, 90, 220), Color.rgb(230, 170, 30),
+            Color.rgb(150, 60, 200), Color.rgb(30, 170, 190), Color.rgb(200, 90, 150), Color.rgb(110, 110, 110))
+        val stills = colors.mapIndexed { i, col -> png("v$i", col, "${i + 1}", 640, 360) }
+        var p = Project.create("variety", 0L, 9, 16).let { it.copy(canvas = it.canvas.copy(shortSide = 480)) }
+        p = TimelineOps.insertIntoMain(p, stills, imageDurationUs = 600_000L)
+        val effects = com.zaircut.app.engine.EffectCatalog.ALL.map { it.id }
+        val transitions = com.zaircut.app.engine.TransitionCatalog.ALL.map { it.id }
+        p.mainTrack.clips.forEachIndexed { i, c ->
+            val fx = effects.drop(i * 4).take(4).map { com.zaircut.core.model.ClipEffect(it, 0.8f) }
+            p = TimelineOps.updateClip(p, c.id) { it.copy(effects = fx) }
+            if (i > 0) p = TimelineOps.setTransition(p, c.id, com.zaircut.core.model.Transition(transitions[i - 1], 400_000L))
+        }
+        p = TimelineOps.updateClip(p, p.mainTrack.clips[0].id) { it.copy(animation = Animation(inType = TextAnimType.POP, loop = com.zaircut.core.model.LoopAnimType.KEN_BURNS_IN)) }
+        p = TimelineOps.updateClip(p, p.mainTrack.clips[2].id) { it.copy(animation = Animation(inType = TextAnimType.FADE, outType = TextAnimType.WIPE)) }
+        // Overlay with an effect and a fade (alpha in the multi-layer path).
+        p = TimelineOps.addOverlay(p, png("ov", Color.rgb(250, 250, 250), "PiP", 300, 300), 0L, 4_800_000L)
+        val ov = p.tracks.first { it.kind == TrackKind.OVERLAY }.clips.first()
+        p = TimelineOps.updateClip(p, ov.id) {
+            it.copy(transform = Transform(x = -0.55f, y = -0.6f, scale = 0.3f, rotation = 12f),
+                effects = listOf(com.zaircut.core.model.ClipEffect("rgb_split")), animation = Animation(inType = TextAnimType.FADE, loop = com.zaircut.core.model.LoopAnimType.SWING))
+        }
+        // Text presets over time and a grid of vector stickers.
+        val presets = com.zaircut.app.engine.TextPresets.ALL
+        presets.take(8).forEachIndexed { i, pr ->
+            p = TimelineOps.addText(p, TextContent(pr.name.es, pr.apply(TextStyle(size = 0.06f))), i * 600_000L, 600_000L)
+        }
+        val textClips = p.tracks.filter { it.kind == TrackKind.TEXT }.flatMap { it.clips }
+        textClips.forEachIndexed { i, tc ->
+            p = TimelineOps.updateClip(p, tc.id) { it.copy(transform = Transform(y = 0.45f), animation = Animation(inType = TextAnimType.entries[(i % 18) + 1])) }
+        }
+        val stickers = com.zaircut.app.engine.VectorStickers.ALL.filter { it.animated || it.label != null }.take(12)
+        stickers.forEachIndexed { i, st ->
+            p = TimelineOps.addSticker(p, "vec:${st.id}", null, 0L, 4_800_000L)
+            val sc = p.tracks.filter { it.kind == TrackKind.TEXT }.flatMap { it.clips }.first { it.sticker == "vec:${st.id}" }
+            p = TimelineOps.updateClip(p, sc.id) {
+                it.copy(label = st.label?.es, transform = Transform(x = -0.7f + (i % 4) * 0.46f, y = -0.05f - (i / 4) * 0.22f, scale = 0.11f))
+            }
+        }
+        p = p.copy(canvas = p.canvas.copy(background = com.zaircut.core.model.Background(com.zaircut.core.model.BackgroundMode.GRADIENT, Color.rgb(255, 81, 47), color2 = Color.rgb(221, 36, 118), angle = 135f)))
+        p = TimelineOps.normalize(p)
+        assertEquals(p, ProjectCodec.decode(ProjectCodec.encode(p)))
+
+        val (w, h) = p.canvas.width to p.canvas.height
+        val built = factory.build(p, CompositionFactory.Target(w, h, 30))
+        assertTrue(built.multiLayer)
+        val out = File(dir, "07_variety.mp4")
+        val t0 = System.currentTimeMillis()
+        val r = export(built.composition, out)
+        val pr = probe(out)
+        log("07 variety: expected=${p.durationUs}us probe=$pr, ${System.currentTimeMillis() - t0} ms, frames=${r.videoFrameCount}, effects=${effects.size}, transitions=7")
+        assertEquals(p.durationUs.toDouble(), pr.durationUs.toDouble(), 250_000.0)
+        val times = (0 until 12).map { 150_000L + it * 380_000L }
+        sheet("07_variety_sheet.png", times.map { frame(out, it) }, 4, times.map { t ->
+            val idx = (t / 600_000L).toInt().coerceAtMost(7)
+            "${t / 1000} ms · " + effects.drop(idx * 4).take(4).joinToString(",")
+        })
+    }
+
+    @Test
+    fun h_remainingTransitionsExport() {
+        val all = com.zaircut.app.engine.TransitionCatalog.ALL.map { it.id }
+        val rest = all.drop(7)
+        val stills = (0..rest.size).map { i -> png("t$i", Color.HSVToColor(floatArrayOf(i * 360f / (rest.size + 1), 0.7f, 0.9f)), "${i + 1}", 640, 360) }
+        var p = Project.create("transitions", 0L, 16, 9).let { it.copy(canvas = it.canvas.copy(shortSide = 360)) }
+        p = TimelineOps.insertIntoMain(p, stills, imageDurationUs = 500_000L)
+        p.mainTrack.clips.forEachIndexed { i, c -> if (i > 0) p = TimelineOps.setTransition(p, c.id, com.zaircut.core.model.Transition(rest[i - 1], 400_000L)) }
+        val windows = TimelineOps.transitionWindows(p)
+        assertEquals(rest.size, windows.size)
+        val built = factory.build(p, CompositionFactory.Target(p.canvas.width, p.canvas.height, 30))
+        assertTrue("black background, no overlays: single layer", !built.multiLayer)
+        val out = File(dir, "08_transitions.mp4")
+        export(built.composition, out)
+        val pr = probe(out)
+        log("08 transitions: ${rest.joinToString(",")} expected=${p.durationUs}us probe=$pr")
+        assertEquals(p.durationUs.toDouble(), pr.durationUs.toDouble(), 250_000.0)
+        // Frames 100 ms before each cut: the transition must be visible (differs from the plain still).
+        val frames = windows.map { frame(out, it.cutUs - 100_000L) }
+        sheet("08_transitions_sheet.png", frames, 4, windows.map { it.type })
+    }
+
+    /** Renders all text presets and vector stickers with the export renderer (visual catalog). */
+    @Test
+    fun i_presetAndStickerCatalogRenders() {
+        val r = com.zaircut.app.engine.OverlayRenderer(ctx)
+        val presets = com.zaircut.app.engine.TextPresets.ALL
+        val cellW = 360
+        val cellH = 140
+        val cols = 3
+        val rowsP = (presets.size + cols - 1) / cols
+        val stickers = com.zaircut.app.engine.VectorStickers.ALL
+        val sCols = 6
+        val sCell = 180
+        val rowsS = (stickers.size + sCols - 1) / sCols
+        val out = Bitmap.createBitmap(cellW * cols, cellH * rowsP + sCell * rowsS, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawColor(Color.rgb(42, 45, 53))
+        val empty = Project.create("", 0L)
+        presets.forEachIndexed { i, pr ->
+            val x = (i % cols) * cellW
+            val y = (i / cols) * cellH
+            val clip = com.zaircut.core.model.Clip(kind = com.zaircut.core.model.ClipKind.TEXT, sourceOutUs = 2_000_000L,
+                text = TextContent(pr.name.es, pr.apply(TextStyle()).copy(size = 0.3f, maxWidth = 0.95f)))
+            c.save(); c.clipRect(x, y, x + cellW, y + cellH)
+            r.drawElement(c, empty, clip, cellW, cellH, 1_000_000L, com.zaircut.app.engine.Placement(x + cellW / 2f, y + cellH / 2f, 1f, 1f, 0f, 1f), animate = false)
+            c.restore()
+        }
+        stickers.forEachIndexed { i, st ->
+            val x = (i % sCols) * sCell
+            val y = cellH * rowsP + (i / sCols) * sCell
+            val (bw, bh) = com.zaircut.app.engine.VectorStickers.box(st.id, sCell * 0.8f)
+            c.save(); c.translate(x + sCell / 2f, y + sCell / 2f)
+            com.zaircut.app.engine.VectorStickers.draw(c, st.id, bw, bh, 0, 0.4f, st.label?.es, 255)
+            c.restore()
+        }
+        FileOutputStream(File(dir, "09_presets_stickers.png")).use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        log("09 catalog: ${presets.size} text presets, ${stickers.size} stickers, ${com.zaircut.app.engine.FontCatalog.ALL.size} fonts")
+        // Every bundled font loads.
+        com.zaircut.app.engine.FontCatalog.ALL.filter { it.family.startsWith("asset:") }.forEach { f ->
+            ctx.assets.open("fonts/" + f.family.removePrefix("asset:")).close()
+            assertNotNull("font ${f.label}", r.familyTypeface(f.family))
+        }
+    }
+
+    /**
+     * Direct manipulation path: the preview reads positions from LiveState, so moving a title only
+     * needs a frame refresh (seek to the same position), not a new composition.
+     */
+    @Test
+    fun j_livePreviewMovesTextWithoutRebuild() {
+        val w = 360
+        val h = 640
+        var p = Project.create("live", 0L, 9, 16).let { it.copy(canvas = it.canvas.copy(shortSide = 360)) }
+        p = TimelineOps.insertIntoMain(p, listOf(png("bluebg", Color.rgb(30, 40, 200), " ", 360, 640)), imageDurationUs = 3_000_000L)
+        p = TimelineOps.addText(p, TextContent("XX", TextStyle(size = 0.08f, color = Color.BLACK, backgroundColor = Color.rgb(255, 230, 0), bgShape = com.zaircut.core.model.BgShape.SQUARE)), 0L, 3_000_000L)
+        val textId = p.tracks.first { it.kind == TrackKind.TEXT }.clips.first().id
+        p = TimelineOps.updateClip(p, textId) { it.copy(animation = Animation(), transform = Transform(x = -0.5f, y = 0f)) }
+        val live = com.zaircut.app.engine.LiveState(p)
+        val built = factory.build(p, CompositionFactory.Target(w, h, 30), live)
+        val key = factory.structureKey(p)
+
+        val reader = android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 3)
+        val thread = android.os.HandlerThread("frames").apply { start() }
+        val latest = AtomicReference<Bitmap?>()
+        val count = java.util.concurrent.atomic.AtomicInteger()
+        reader.setOnImageAvailableListener({ rd ->
+            val img = rd.acquireLatestImage() ?: return@setOnImageAvailableListener
+            try {
+                val plane = img.planes[0]
+                val buf = plane.buffer
+                val px = IntArray(w * h)
+                for (y in 0 until h) for (x in 0 until w) {
+                    val i = y * plane.rowStride + x * plane.pixelStride
+                    px[y * w + x] = Color.argb(255, buf.get(i).toInt() and 255, buf.get(i + 1).toInt() and 255, buf.get(i + 2).toInt() and 255)
+                }
+                latest.set(Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888))
+                count.incrementAndGet()
+            } finally {
+                img.close()
+            }
+        }, Handler(thread.looper))
+        val holder = AtomicReference<CompositionPlayer?>()
+        val ready = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            val pl = CompositionPlayer.Builder(ctx).build()
+            holder.set(pl)
+            pl.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) ready.countDown() }
+            })
+            pl.setVideoSurface(reader.surface, androidx.media3.common.util.Size(w, h))
+            pl.setComposition(built.composition)
+            pl.seekTo(1000L)
+            pl.prepare()
+        }
+        assertTrue(ready.await(60, TimeUnit.SECONDS))
+        fun waitFrame(after: Int): Bitmap {
+            val deadline = System.currentTimeMillis() + 15_000
+            while (count.get() <= after && System.currentTimeMillis() < deadline) Thread.sleep(50)
+            Thread.sleep(400)
+            return latest.get()!!
+        }
+        fun yellowAt(b: Bitmap, fx: Float) = near(b.getPixel((b.width * fx).toInt(), b.height / 2), 255, 230, 0, 80)
+        try {
+            val f1 = waitFrame(0)
+            FileOutputStream(File(dir, "11_live_before.png")).use { f1.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            assertTrue("text should start on the left", yellowAt(f1, 0.25f) && !yellowAt(f1, 0.75f))
+
+            // Move the text to the right: same structure, so no rebuild is needed.
+            val moved = TimelineOps.updateClip(p, textId) { it.copy(transform = Transform(x = 0.5f, y = 0f)) }
+            assertEquals(key, factory.structureKey(moved))
+            val n1 = count.get()
+            live.update(moved)
+            Handler(Looper.getMainLooper()).post { holder.get()!!.let { it.seekTo(it.currentPosition) } }
+            val f2 = waitFrame(n1)
+            FileOutputStream(File(dir, "11_live_after.png")).use { f2.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            assertTrue("text should be on the right after a frame refresh", yellowAt(f2, 0.75f) && !yellowAt(f2, 0.25f))
+
+            // Hidden while dragged on the preview.
+            val n2 = count.get()
+            live.setHidden(textId)
+            Handler(Looper.getMainLooper()).post { holder.get()!!.let { it.seekTo(it.currentPosition) } }
+            val f3 = waitFrame(n2)
+            assertTrue("text hidden during drag", !yellowAt(f3, 0.75f) && !yellowAt(f3, 0.25f))
+            log("11 live preview: move and hide refreshed in place (frames=${count.get()})")
+        } finally {
+            Handler(Looper.getMainLooper()).post { holder.get()?.release() }
+            Thread.sleep(300)
+            reader.close()
+            thread.quitSafely()
+        }
+    }
 }

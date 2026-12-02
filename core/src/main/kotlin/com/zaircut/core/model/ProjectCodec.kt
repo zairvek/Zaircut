@@ -43,7 +43,8 @@ object ProjectCodec {
     private fun canvas(c: Canvas) = linkedMapOf(
         "aspectW" to c.aspectW, "aspectH" to c.aspectH, "shortSide" to c.shortSide, "fps" to c.fps,
         "background" to linkedMapOf("mode" to c.background.mode.name, "color" to c.background.color,
-            "imageAssetId" to c.background.imageAssetId, "blurSigma" to c.background.blurSigma),
+            "imageAssetId" to c.background.imageAssetId, "blurSigma" to c.background.blurSigma,
+            "color2" to c.background.color2, "angle" to c.background.angle, "pattern" to c.background.pattern),
     )
 
     private fun asset(a: MediaAsset) = linkedMapOf(
@@ -75,6 +76,9 @@ object ProjectCodec {
         "mosaic" to linkedMapOf("enabled" to c.mosaic.enabled, "mode" to c.mosaic.mode.name, "cx" to c.mosaic.cx, "cy" to c.mosaic.cy,
             "w" to c.mosaic.width, "h" to c.mosaic.height, "strength" to c.mosaic.strength),
         "blend" to c.blend.name, "text" to c.text?.let(::text), "sticker" to c.sticker, "label" to c.label,
+        "effects" to c.effects.map { linkedMapOf("type" to it.type, "intensity" to it.intensity, "speed" to it.speed) },
+        "transitionIn" to c.transitionIn?.let { linkedMapOf("type" to it.type, "durationUs" to it.durationUs) },
+        "stickerColor" to c.stickerColor,
     )
 
     private fun color(a: ColorAdjust) = linkedMapOf(
@@ -96,7 +100,9 @@ object ProjectCodec {
             linkedMapOf("font" to s.fontFamily, "fontAssetId" to s.fontAssetId, "size" to s.size, "color" to s.color, "bold" to s.bold,
                 "italic" to s.italic, "strokeColor" to s.strokeColor, "strokeWidth" to s.strokeWidth, "bg" to s.backgroundColor,
                 "shadowColor" to s.shadowColor, "shadowRadius" to s.shadowRadius, "letterSpacing" to s.letterSpacing,
-                "lineSpacing" to s.lineSpacing, "align" to s.align.name, "maxWidth" to s.maxWidth)
+                "lineSpacing" to s.lineSpacing, "align" to s.align.name, "maxWidth" to s.maxWidth,
+                "gradient" to s.gradientColor, "glowColor" to s.glowColor, "glowRadius" to s.glowRadius, "bgShape" to s.bgShape.name,
+                "shadowOffset" to s.shadowOffset, "uppercase" to s.uppercase, "underline" to s.underline, "preset" to s.presetId)
         },
     )
 
@@ -133,7 +139,10 @@ object ProjectCodec {
 
     private fun readCanvas(o: JsonObj) = Canvas(
         aspectW = o.int("aspectW", 9), aspectH = o.int("aspectH", 16), shortSide = o.int("shortSide", 1080), fps = o.int("fps", 30),
-        background = o.obj("background")?.let { Background(it.enum("mode", BackgroundMode.COLOR), it.int("color", 0xFF000000.toInt()), it.strOrNull("imageAssetId"), it.float("blurSigma", 30f)) } ?: Background(),
+        background = o.obj("background")?.let {
+            Background(it.enum("mode", BackgroundMode.COLOR), it.int("color", 0xFF000000.toInt()), it.strOrNull("imageAssetId"), it.float("blurSigma", 30f),
+                it.int("color2", 0xFF333333.toInt()), it.float("angle", 90f), it.strOrNull("pattern"))
+        } ?: Background(),
     )
 
     private fun readAsset(o: JsonObj): MediaAsset {
@@ -180,6 +189,11 @@ object ProjectCodec {
                 Mosaic(it.bool("enabled"), it.enum("mode", MosaicMode.PIXELATE), it.float("cx", 0.5f), it.float("cy", 0.5f), it.float("w", 0.3f), it.float("h", 0.2f), it.float("strength", 0.5f))
             } ?: Mosaic(),
             blend = o.enum("blend", BlendMode.NORMAL), text = o.obj("text")?.let(::readText), sticker = o.strOrNull("sticker"), label = o.strOrNull("label"),
+            effects = o.objs("effects").mapNotNull { e ->
+                e.strOrNull("type")?.let { ClipEffect(it, e.float("intensity", 0.6f), e.float("speed", 1f)) }
+            },
+            transitionIn = o.obj("transitionIn")?.let { t -> t.strOrNull("type")?.let { Transition(it, t.long("durationUs", 600_000L)) } },
+            stickerColor = o.int("stickerColor", 0),
         )
     }
 
@@ -198,6 +212,9 @@ object ProjectCodec {
             strokeWidth = s.float("strokeWidth"), backgroundColor = s.int("bg", 0), shadowColor = s.int("shadowColor", 0x99000000.toInt()),
             shadowRadius = s.float("shadowRadius"), letterSpacing = s.float("letterSpacing"), lineSpacing = s.float("lineSpacing", 1f),
             align = s.enum("align", TextAlign.CENTER), maxWidth = s.float("maxWidth", 0.9f),
+            gradientColor = s.int("gradient", 0), glowColor = s.int("glowColor", 0), glowRadius = s.float("glowRadius"),
+            bgShape = s.enum("bgShape", BgShape.ROUNDED), shadowOffset = s.float("shadowOffset"), uppercase = s.bool("uppercase"),
+            underline = s.bool("underline"), presetId = s.strOrNull("preset"),
         )
         return TextContent(
             text = o.str("text"), style = style,

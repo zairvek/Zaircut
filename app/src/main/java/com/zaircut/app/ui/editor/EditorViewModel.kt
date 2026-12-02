@@ -25,6 +25,8 @@ import com.zaircut.app.ZairCutApp
 import com.zaircut.app.ai.LocalTts
 import com.zaircut.app.ai.VoiceRecorder
 import com.zaircut.app.engine.CompositionFactory
+import com.zaircut.app.engine.LiveState
+import com.zaircut.app.engine.OverlayRenderer
 import com.zaircut.app.media.AudioDecoder
 import com.zaircut.app.media.FrameGrabber
 import com.zaircut.core.audio.BeatDetector
@@ -64,6 +66,7 @@ import java.io.FileOutputStream
 enum class Panel {
     MEDIA, AUDIO, TEXT, TEXT_STYLE, TEXT_ANIM, CAPTIONS, STICKERS, CANVAS, BACKGROUND, SPEED, VOLUME, COLOR, TRANSFORM,
     CROP, MASK, CHROMA, MOSAIC, DURATION, BEATS, PROGRESS, MARKERS, VOICE, TTS, RECORD,
+    EFFECTS, TRANSITION, ANIMATION, FONTS, STICKER_STYLE,
 }
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
@@ -110,6 +113,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var ttsVoices by mutableStateOf<List<Voice>>(emptyList())
         private set
 
+    /** Latest project for the preview's per-frame callbacks (see [LiveState]). */
+    val live = LiveState(Project.create("", 0L))
+    val renderer = OverlayRenderer(app)
+    private var builtKey: Any? = null
+    private var refreshJob: Job? = null
+    private var refreshPending = false
+    val isEs: Boolean get() = str(R.string.lang_code) == "es"
+
     val selectedClip: Clip? get() = selectedClipId?.let { project?.findClip(it)?.second }
     val selectedTrackKind: TrackKind? get() = selectedClipId?.let { project?.findClip(it)?.first?.kind }
 
@@ -133,6 +144,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val normalized = TimelineOps.normalize(p.copy(rippleSync = c.settings.state.value.rippleSync && p.rippleSync))
         history = History(normalized)
         project = normalized
+        live.update(normalized)
         refreshHistoryFlags()
         rebuildComposition(immediate = true)
     }
@@ -194,17 +206,21 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ history
 
+    /**
+     * Records a change. [rebuild] = false is used while a finger is still moving: the preview only
+     * refreshes the frame; the composition is rebuilt (if its structure changed) when the gesture ends.
+     */
     fun commit(next: Project, label: String, coalesceKey: String? = null, rebuild: Boolean = true) {
         val h = history ?: return
         project = h.commit(TimelineOps.normalize(next), label, coalesceKey)
         refreshHistoryFlags()
         scheduleAutosave()
-        if (rebuild) rebuildComposition()
+        updatePreview(rebuild)
     }
 
     fun endGesture() {
         history?.endCoalescing()
-        rebuildComposition()
+        updatePreview(true)
     }
 
     fun undo() {
@@ -221,7 +237,36 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (selectedClipId != null && project?.findClip(selectedClipId!!) == null) selectedClipId = null
         refreshHistoryFlags()
         scheduleAutosave()
-        rebuildComposition()
+        updatePreview(true)
+    }
+
+    /** Pushes the current project to the preview: frame refresh when possible, rebuild otherwise. */
+    private fun updatePreview(allowRebuild: Boolean) {
+        val p = project ?: return
+        live.update(p)
+        if (!allowRebuild) {
+            refreshFrame()
+            return
+        }
+        val key = try { c.compositions.structureKey(p) } catch (e: Exception) { null }
+        if (key != null && key == builtKey && player != null && !showOriginal) refreshFrame() else rebuildComposition()
+    }
+
+    /** Re-renders the current frame of a paused preview so live values show immediately. */
+    fun refreshFrame() {
+        val pl = player ?: return
+        if (pl.isPlaying) return
+        if (refreshJob?.isActive == true) {
+            refreshPending = true
+            return
+        }
+        refreshJob = viewModelScope.launch {
+            do {
+                refreshPending = false
+                player?.let { it.seekTo(it.currentPosition) }
+                delay(45)
+            } while (refreshPending)
+        }
     }
 
     private fun refreshHistoryFlags() {
@@ -293,12 +338,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             }
             val (w, h) = p.canvas.sizeForShortSide(minOf(previewShortSide, p.canvas.shortSide))
             val preview = if (showOriginal) stripColor(p) else p
+            live.update(p)
             val built = try {
-                c.compositions.build(preview, CompositionFactory.Target(w, h, p.canvas.fps, hdrToSdr = true, watermark = false))
+                c.compositions.build(preview, CompositionFactory.Target(w, h, p.canvas.fps, hdrToSdr = true, watermark = false), live)
             } catch (e: Exception) {
                 message = str(R.string.msg_preview_error, e.message ?: "")
                 return@launch
             }
+            builtKey = if (showOriginal) null else try { c.compositions.structureKey(p) } catch (e: Exception) { null }
             val pl = ensurePlayer(built.multiLayer)
             val wasPlaying = pl.isPlaying
             pl.setComposition(built.composition, (positionUs / 1000L).coerceIn(0L, built.durationUs / 1000L))
@@ -889,6 +936,160 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun colorHex(c2: Int) = String.format("#%06X", c2 and 0xFFFFFF)
 
     fun sampleColor(): Int = ColorPipeline.argb(ColorPipeline.Rgb(0.5f, 0.5f, 0.5f))
+
+    // ------------------------------------------------------------------ direct manipulation on the preview
+
+    /** Clip id being dragged on the preview (shown as a draggable copy while hidden in the video). */
+    var draggingClipId by mutableStateOf<String?>(null)
+        private set
+    /** Frame of the dragged video/image clip, used for the draggable copy. */
+    var ghostFrame by mutableStateOf<Bitmap?>(null)
+        private set
+    private var ghostJob: Job? = null
+
+    fun select(clipId: String?) {
+        if (selectedClipId != clipId) panel = null
+        selectedClipId = clipId
+    }
+
+    /** Transform of a clip at the playhead without animation (what a gesture edits). */
+    fun baseTransformAtPlayhead(clip: Clip): Transform =
+        com.zaircut.core.anim.Keyframes.evaluate(clip.keyframes, (positionUs - clip.startUs).coerceIn(0L, clip.durationUs), clip.transform)
+
+    fun beginCanvasGesture(clipId: String) {
+        val p = project ?: return
+        val (_, clip) = p.findClip(clipId) ?: return
+        player?.pause()
+        draggingClipId = clipId
+        live.setHidden(clipId)
+        refreshFrame()
+        ghostFrame = null
+        if (clip.kind == ClipKind.VIDEO || clip.kind == ClipKind.IMAGE) {
+            ghostJob?.cancel()
+            ghostJob = viewModelScope.launch {
+                ghostFrame = withContext(Dispatchers.IO) { grabClipFrame(p, clip, positionUs, 1080) }
+            }
+        }
+    }
+
+    /** Ends a canvas gesture; [transform] (or [maxWidth] for texts) becomes one undo step. */
+    fun endCanvasGesture(clipId: String, transform: Transform?, maxWidth: Float? = null) {
+        val clip = project?.findClip(clipId)?.second
+        if (clip != null && (transform != null || maxWidth != null)) {
+            val rel = (positionUs - clip.startUs).coerceIn(0L, clip.durationUs)
+            edit("canvasMove") { p ->
+                TimelineOps.updateClip(p, clipId) { c ->
+                    var n = c
+                    if (transform != null) n = if (n.keyframes.isEmpty()) n.copy(transform = transform)
+                    else n.copy(keyframes = com.zaircut.core.anim.Keyframes.upsert(n.keyframes, rel, transform))
+                    if (maxWidth != null && n.text != null) n = n.copy(text = n.text!!.copy(style = n.text!!.style.copy(maxWidth = maxWidth)))
+                    n
+                }
+            }
+        }
+        live.setHidden(null)
+        refreshFrame()
+        val endedAt = System.currentTimeMillis()
+        viewModelScope.launch {
+            // Keep the draggable copy until the refreshed frame is likely on screen.
+            delay(120)
+            var waited = 120L
+            while (waited < 900L && player?.playbackState != Player.STATE_READY) { delay(40); waited += 40 }
+            delay(80)
+            if (draggingClipId == clipId && System.currentTimeMillis() >= endedAt) {
+                draggingClipId = null
+                ghostFrame = null
+            }
+        }
+    }
+
+    fun deleteClip(id: String) {
+        selectedClipId = id
+        deleteSelected()
+    }
+
+    fun duplicateClip(id: String) {
+        selectedClipId = id
+        duplicateSelected()
+    }
+
+    private fun grabClipFrame(p: Project, clip: Clip, atUs: Long, maxSide: Int): Bitmap? {
+        val asset = p.asset(clip.assetId) ?: return null
+        val raw = if (asset.type == MediaType.IMAGE) c.thumbnails.decodeImage(Uri.parse(asset.uri), maxSide)
+        else FrameGrabber.grab(getApplication(), Uri.parse(asset.uri), clip.timelineToSourceUs(atUs.coerceIn(clip.startUs, clip.endUs - 1)), maxSide)
+        raw ?: return null
+        val cr = clip.crop
+        val x = (cr.left * raw.width).toInt().coerceIn(0, raw.width - 1)
+        val y = (cr.top * raw.height).toInt().coerceIn(0, raw.height - 1)
+        val w = ((cr.right - cr.left) * raw.width).toInt().coerceIn(1, raw.width - x)
+        val h = ((cr.bottom - cr.top) * raw.height).toInt().coerceIn(1, raw.height - y)
+        val m = android.graphics.Matrix().apply { postScale(if (clip.flipH) -1f else 1f, if (clip.flipV) -1f else 1f) }
+        return Bitmap.createBitmap(raw, x, y, w, h, m, true)
+    }
+
+    // ------------------------------------------------------------------ effects, transitions, animation
+
+    fun addEffect(type: String) = editClip("fx") { c ->
+        if (c.effects.any { it.type == type }) c else c.copy(effects = c.effects + com.zaircut.core.model.ClipEffect(type))
+    }
+
+    fun removeEffect(type: String) = editClip("fx") { c -> c.copy(effects = c.effects.filter { it.type != type }) }
+
+    fun setEffectValue(type: String, intensity: Float? = null, speed: Float? = null) =
+        editClip("fxValue", coalesceKey = "fx:$type", rebuild = false) { c ->
+            c.copy(effects = c.effects.map { if (it.type == type) it.copy(intensity = intensity ?: it.intensity, speed = speed ?: it.speed) else it })
+        }
+
+    fun setTransition(type: String?, durationUs: Long) {
+        val id = selectedClipId ?: return
+        edit("transition") { TimelineOps.setTransition(it, id, type?.let { t -> com.zaircut.core.model.Transition(t, durationUs) }) }
+    }
+
+    fun setTransitionAll(type: String?, durationUs: Long) =
+        edit("transitionAll") { TimelineOps.setTransitionAll(it, type?.let { t -> com.zaircut.core.model.Transition(t, durationUs) }) }
+
+    /** Selects the clip after a cut of the main track and opens the transition panel. */
+    fun openTransitionAt(nextClipId: String) {
+        selectedClipId = nextClipId
+        panel = Panel.TRANSITION
+    }
+
+    fun setAnimation(f: (com.zaircut.core.model.Animation) -> com.zaircut.core.model.Animation) =
+        editClip("anim", coalesceKey = "anim", rebuild = true) { it.copy(animation = f(it.animation)) }
+
+    fun applyTextPreset(id: String) {
+        val preset = com.zaircut.app.engine.TextPresets.byId(id) ?: return
+        editClip("preset") { c ->
+            val t = c.text ?: return@editClip c
+            c.copy(text = t.copy(style = preset.apply(t.style)), animation = preset.animation ?: c.animation)
+        }
+    }
+
+    fun addVectorSticker(id: String) {
+        val p = project ?: return
+        val item = com.zaircut.app.engine.VectorStickers.byId(id) ?: return
+        val next = TimelineOps.addSticker(p, "vec:$id", null, positionUs).let { proj ->
+            val label = item.label?.get(isEs)
+            if (label == null) proj else {
+                val added = proj.tracks.flatMap { it.clips }.firstOrNull { it.sticker == "vec:$id" && it.startUs == positionUs && it.label == null }
+                if (added == null) proj else TimelineOps.updateClip(proj, added.id) { it.copy(label = label) }
+            }
+        }
+        commit(next, "sticker")
+        selectedClipId = next.tracks.flatMap { it.clips }.lastOrNull { it.sticker == "vec:$id" && it.startUs == positionUs }?.id
+    }
+
+    fun setStickerColor(color: Int) = editClip("stickerColor", coalesceKey = "stickerColor") { it.copy(stickerColor = color) }
+
+    fun setStickerLabel(text: String) = editClip("stickerLabel") { it.copy(label = text) }
+
+    fun setBackgroundGradient(c1: Int, c2: Int, angle: Float) = edit("bg") {
+        it.copy(canvas = it.canvas.copy(background = it.canvas.background.copy(mode = com.zaircut.core.model.BackgroundMode.GRADIENT, color = c1, color2 = c2, angle = angle)))
+    }
+
+    fun setBackgroundPattern(pattern: String, c1: Int, c2: Int) = edit("bg") {
+        it.copy(canvas = it.canvas.copy(background = it.canvas.background.copy(mode = com.zaircut.core.model.BackgroundMode.PATTERN, pattern = pattern, color = c1, color2 = c2)))
+    }
 }
 
 /** Saves that must survive leaving the screen use a process-wide scope, not the ViewModel scope. */

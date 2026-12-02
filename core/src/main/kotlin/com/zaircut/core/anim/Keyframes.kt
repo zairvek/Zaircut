@@ -7,6 +7,10 @@ import com.zaircut.core.model.LoopAnimType
 import com.zaircut.core.model.TextAnimType
 import com.zaircut.core.model.Transform
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.pow
 import kotlin.math.sin
 
 /**
@@ -73,35 +77,91 @@ object Keyframes {
         val dx: Float = 0f,
         val dy: Float = 0f,
         val scaleMul: Float = 1f,
+        /** Extra horizontal scale (flip). */
+        val scaleXMul: Float = 1f,
         val alphaMul: Float = 1f,
         val rotationAdd: Float = 0f,
         /** Fraction of characters visible (typewriter). */
         val reveal: Float = 1f,
-    )
+        /** Fraction of the width revealed from the left (wipe). */
+        val wipe: Float = 1f,
+        /** 0..1 blur amount. */
+        val blur: Float = 0f,
+        /** 0..1 glitch amount (color split and jitter). */
+        val glitch: Float = 0f,
+    ) {
+        val isIdentity: Boolean
+            get() = dx == 0f && dy == 0f && scaleMul == 1f && scaleXMul == 1f && alphaMul == 1f && rotationAdd == 0f &&
+                reveal == 1f && wipe == 1f && blur == 0f && glitch == 0f
+    }
+
+    fun hasAnimation(anim: Animation): Boolean =
+        anim.inType != TextAnimType.NONE || anim.outType != TextAnimType.NONE || anim.loop != LoopAnimType.NONE
+
+    /** True when the animation can change opacity (needs alpha support when rendering video layers). */
+    fun affectsAlpha(anim: Animation): Boolean {
+        val alphaFree = setOf(TextAnimType.NONE, TextAnimType.TYPEWRITER, TextAnimType.WIPE)
+        return anim.inType !in alphaFree || anim.outType !in alphaFree ||
+            anim.loop == LoopAnimType.BLINK || anim.loop == LoopAnimType.FLICKER
+    }
 
     fun animState(anim: Animation, relUs: Long, durationUs: Long): AnimState {
         var s = AnimState()
-        if (anim.inType != TextAnimType.NONE && anim.inDurationUs > 0 && relUs < anim.inDurationUs) {
-            val f = ease(Easing.EASE_OUT, relUs.toFloat() / anim.inDurationUs)
-            s = applyEntry(s, anim.inType, f)
+        val inDur = anim.inDurationUs.coerceAtMost(durationUs)
+        if (anim.inType != TextAnimType.NONE && inDur > 0 && relUs < inDur) {
+            val raw = (relUs.toFloat() / inDur).coerceIn(0f, 1f)
+            s = applyEntry(s, anim.inType, ease(Easing.EASE_OUT, raw), raw, relUs)
         }
-        val outStart = durationUs - anim.outDurationUs
-        if (anim.outType != TextAnimType.NONE && anim.outDurationUs > 0 && relUs > outStart) {
-            val f = ease(Easing.EASE_IN, 1f - (relUs - outStart).toFloat() / anim.outDurationUs)
-            s = applyEntry(s, anim.outType, f)
+        val outDur = anim.outDurationUs.coerceAtMost(durationUs)
+        val outStart = durationUs - outDur
+        if (anim.outType != TextAnimType.NONE && outDur > 0 && relUs > outStart) {
+            val raw = (1f - (relUs - outStart).toFloat() / outDur).coerceIn(0f, 1f)
+            s = applyEntry(s, anim.outType, ease(Easing.EASE_IN, raw), raw, relUs)
         }
-        val tSec = relUs / 1_000_000f
-        s = when (anim.loop) {
-            LoopAnimType.NONE -> s
-            LoopAnimType.PULSE -> s.copy(scaleMul = s.scaleMul * (1f + 0.06f * sin(2f * PI.toFloat() * tSec * 1.5f)))
-            LoopAnimType.BOUNCE -> s.copy(dy = s.dy + 0.03f * kotlin.math.abs(sin(PI.toFloat() * tSec * 2f)))
-            LoopAnimType.WIGGLE -> s.copy(rotationAdd = s.rotationAdd + 4f * sin(2f * PI.toFloat() * tSec * 2f))
-        }
-        return s
+        return applyLoop(s, anim.loop, relUs, durationUs)
     }
 
-    /** f = 0 means fully "outside" (start of entry / end of exit), f = 1 means at rest. */
-    private fun applyEntry(s: AnimState, type: TextAnimType, f: Float): AnimState {
+    private const val TAU = (2.0 * PI).toFloat()
+
+    /** Deterministic pseudo-random value in [0, 1) so preview and export match. */
+    fun hash01(n: Long): Float {
+        var z = n + -0x61c8864680b583ebL
+        z = (z xor (z ushr 30)) * -0x40a7b892e31b1a47L
+        z = (z xor (z ushr 27)) * -0x6b2fb644ecceee15L
+        z = z xor (z ushr 31)
+        return ((z ushr 40).toFloat() / (1L shl 24).toFloat())
+    }
+
+    private fun backOut(x: Float): Float {
+        val c1 = 1.70158f
+        val c3 = c1 + 1f
+        val t = x - 1f
+        return 1f + c3 * t * t * t + c1 * t * t
+    }
+
+    private fun elasticOut(x: Float): Float {
+        if (x <= 0f) return 0f
+        if (x >= 1f) return 1f
+        return 2.0.pow(-10.0 * x).toFloat() * sin((x * 10f - 0.75f) * TAU / 3f) + 1f
+    }
+
+    private fun bounceOut(x0: Float): Float {
+        val n1 = 7.5625f
+        val d1 = 2.75f
+        var x = x0
+        return when {
+            x < 1f / d1 -> n1 * x * x
+            x < 2f / d1 -> { x -= 1.5f / d1; n1 * x * x + 0.75f }
+            x < 2.5f / d1 -> { x -= 2.25f / d1; n1 * x * x + 0.9375f }
+            else -> { x -= 2.625f / d1; n1 * x * x + 0.984375f }
+        }
+    }
+
+    /**
+     * f = eased progress, raw = linear progress; both 0 = fully "outside" (start of entry / end of
+     * exit) and 1 = at rest.
+     */
+    private fun applyEntry(s: AnimState, type: TextAnimType, f: Float, raw: Float, relUs: Long): AnimState {
         val inv = 1f - f
         return when (type) {
             TextAnimType.NONE -> s
@@ -112,6 +172,66 @@ object Keyframes {
             TextAnimType.SLIDE_RIGHT -> s.copy(dx = s.dx - 0.4f * inv, alphaMul = s.alphaMul * f)
             TextAnimType.ZOOM -> s.copy(scaleMul = s.scaleMul * (0.3f + 0.7f * f), alphaMul = s.alphaMul * f)
             TextAnimType.TYPEWRITER -> s.copy(reveal = minOf(s.reveal, f))
+            TextAnimType.POP -> s.copy(scaleMul = s.scaleMul * backOut(raw).coerceAtLeast(0f), alphaMul = s.alphaMul * (raw * 3f).coerceAtMost(1f))
+            TextAnimType.BOUNCE -> s.copy(scaleMul = s.scaleMul * elasticOut(raw).coerceAtLeast(0f), alphaMul = s.alphaMul * (raw * 4f).coerceAtMost(1f))
+            TextAnimType.DROP -> s.copy(dy = s.dy + 0.6f * (1f - bounceOut(raw)), alphaMul = s.alphaMul * (raw * 3f).coerceAtMost(1f))
+            TextAnimType.SPIN -> s.copy(rotationAdd = s.rotationAdd - 360f * inv, scaleMul = s.scaleMul * (0.2f + 0.8f * f), alphaMul = s.alphaMul * f)
+            TextAnimType.FLIP -> s.copy(scaleXMul = s.scaleXMul * f, alphaMul = s.alphaMul * (f * 2f).coerceAtMost(1f))
+            TextAnimType.WIPE -> s.copy(wipe = minOf(s.wipe, f))
+            TextAnimType.BLUR -> s.copy(blur = maxOf(s.blur, inv), alphaMul = s.alphaMul * f)
+            TextAnimType.GLITCH -> {
+                val bucket = relUs / 50_000L
+                val on = raw > 0.65f || hash01(bucket) > 0.35f
+                s.copy(glitch = maxOf(s.glitch, 1f - raw), dx = s.dx + (hash01(bucket * 7 + 3) - 0.5f) * 0.08f * (1f - raw),
+                    alphaMul = s.alphaMul * if (on) 1f else 0f)
+            }
+            TextAnimType.FLICKER -> {
+                val on = raw > 0.8f || hash01(relUs / 60_000L + 11) > 0.45f
+                s.copy(alphaMul = s.alphaMul * if (on) 1f else 0.1f)
+            }
+            TextAnimType.ZOOM_OUT -> s.copy(scaleMul = s.scaleMul * (1f + 1.5f * inv), alphaMul = s.alphaMul * f)
+            TextAnimType.ROLL -> s.copy(rotationAdd = s.rotationAdd - 120f * inv, dx = s.dx - 0.5f * inv, alphaMul = s.alphaMul * f)
+        }
+    }
+
+    private fun applyLoop(s: AnimState, loop: LoopAnimType, relUs: Long, durationUs: Long): AnimState {
+        val t = relUs / 1_000_000f
+        val prog = if (durationUs > 0) (relUs.toFloat() / durationUs).coerceIn(0f, 1f) else 0f
+        return when (loop) {
+            LoopAnimType.NONE -> s
+            LoopAnimType.PULSE -> s.copy(scaleMul = s.scaleMul * (1f + 0.06f * sin(TAU * t * 1.5f)))
+            LoopAnimType.BOUNCE -> s.copy(dy = s.dy + 0.03f * abs(sin(PI.toFloat() * t * 2f)))
+            LoopAnimType.WIGGLE -> s.copy(rotationAdd = s.rotationAdd + 4f * sin(TAU * t * 2f))
+            LoopAnimType.SWING -> s.copy(rotationAdd = s.rotationAdd + 8f * sin(TAU * t * 0.8f))
+            LoopAnimType.FLOAT -> s.copy(dy = s.dy + 0.02f * sin(TAU * t * 0.5f))
+            LoopAnimType.SHAKE -> s.copy(
+                dx = s.dx + 0.008f * sin(TAU * t * 13f), dy = s.dy + 0.008f * sin(TAU * t * 17f + 1f),
+                rotationAdd = s.rotationAdd + 1.5f * sin(TAU * t * 11f),
+            )
+            LoopAnimType.SPIN -> s.copy(rotationAdd = s.rotationAdd + 90f * t)
+            LoopAnimType.HEARTBEAT -> {
+                val p = t - floor(t)
+                val beat = exp(-((p - 0.1f) / 0.05f).let { it * it }) + 0.6f * exp(-((p - 0.3f) / 0.05f).let { it * it })
+                s.copy(scaleMul = s.scaleMul * (1f + 0.09f * beat))
+            }
+            LoopAnimType.BLINK -> s.copy(alphaMul = s.alphaMul * if ((t * 1.5f) - floor(t * 1.5f) < 0.7f) 1f else 0.15f)
+            LoopAnimType.FLICKER -> s.copy(alphaMul = s.alphaMul * if (hash01(relUs / 60_000L + 99) < 0.15f) 0.3f else 1f)
+            LoopAnimType.GLITCH -> {
+                val cycle = relUs % 1_200_000L
+                if (cycle < 150_000L) {
+                    val b = relUs / 40_000L
+                    s.copy(glitch = maxOf(s.glitch, 1f), dx = s.dx + (hash01(b * 13 + 5) - 0.5f) * 0.05f)
+                } else s
+            }
+            LoopAnimType.BREATHE -> s.copy(scaleMul = s.scaleMul * (1f + 0.03f * sin(TAU * t * 0.4f)))
+            LoopAnimType.KEN_BURNS_IN -> {
+                val e = ease(Easing.EASE_IN_OUT, prog)
+                s.copy(scaleMul = s.scaleMul * (1f + 0.18f * e), dx = s.dx + 0.04f * e, dy = s.dy + 0.02f * e)
+            }
+            LoopAnimType.KEN_BURNS_OUT -> {
+                val e = ease(Easing.EASE_IN_OUT, prog)
+                s.copy(scaleMul = s.scaleMul * (1.18f - 0.18f * e), dx = s.dx - 0.04f * (1f - e))
+            }
         }
     }
 }

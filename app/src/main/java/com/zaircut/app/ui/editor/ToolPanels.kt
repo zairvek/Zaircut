@@ -89,12 +89,12 @@ fun ToolPanel(panel: Panel, vm: EditorViewModel, actions: EditorActions) {
             Panel.MEDIA -> MediaPanel(vm, actions)
             Panel.AUDIO -> AudioPanel(vm, actions)
             Panel.TEXT -> TextEditPanel(vm)
-            Panel.TEXT_STYLE -> TextStylePanel(vm)
-            Panel.TEXT_ANIM -> AnimationPanel(vm)
+            Panel.TEXT_STYLE -> TextPresetsPanel(vm)
+            Panel.TEXT_ANIM -> AnimationsPanel(vm)
             Panel.CAPTIONS -> CaptionsPanel(vm)
-            Panel.STICKERS -> StickersPanel(vm)
+            Panel.STICKERS -> StickerLibraryPanel(vm)
             Panel.CANVAS -> CanvasPanel(vm)
-            Panel.BACKGROUND -> BackgroundPanel(vm)
+            Panel.BACKGROUND -> BackgroundStylesPanel(vm)
             Panel.SPEED -> SpeedPanel(vm)
             Panel.VOLUME -> VolumePanel(vm)
             Panel.COLOR -> ColorPanel(vm)
@@ -110,6 +110,11 @@ fun ToolPanel(panel: Panel, vm: EditorViewModel, actions: EditorActions) {
             Panel.VOICE -> VoicePanel(vm)
             Panel.TTS -> TtsPanel(vm)
             Panel.RECORD -> RecordPanel(vm, actions)
+            Panel.EFFECTS -> EffectsPanel(vm)
+            Panel.TRANSITION -> TransitionPanel(vm)
+            Panel.ANIMATION -> AnimationsPanel(vm)
+            Panel.FONTS -> FontsPanel(vm)
+            Panel.STICKER_STYLE -> StickerStylePanel(vm)
         }
     }
 }
@@ -241,68 +246,6 @@ private fun dynamicLabel(vm: EditorViewModel, m: DynamicCaptionMode) = vm.str(
 )
 
 @Composable
-private fun TextStylePanel(vm: EditorViewModel) {
-    val c = vm.selectedClip ?: return
-    val s = c.text?.style ?: return
-    val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importFont) }
-    fun upd(key: String, rebuild: Boolean = false, f: (TextStyle) -> TextStyle) =
-        vm.editClip("style", key, rebuild) { it.copy(text = it.text?.let { t -> t.copy(style = f(t.style)) }) }
-    SectionTitle(stringResource(R.string.font))
-    ChipRow(listOf("sans-serif", "sans-serif-condensed", "serif", "monospace", "cursive", "sans-serif-black"), s.fontFamily, { it.substringAfter("sans-serif-").replaceFirstChar { ch -> ch.uppercase() } }) { f ->
-        upd("font", true) { it.copy(fontFamily = f, fontAssetId = null) }
-    }
-    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { fontPicker.launch(arrayOf("font/*", "application/x-font-ttf", "application/octet-stream")) }) { Text(stringResource(R.string.import_font)) }
-        OutlinedButton(onClick = { upd("bold", true) { it.copy(bold = !it.bold) } }) { Text("B") }
-        OutlinedButton(onClick = { upd("italic", true) { it.copy(italic = !it.italic) } }) { Text("I") }
-    }
-    SliderRow(stringResource(R.string.size), s.size, 0.015f..0.2f, { String.format("%.0f", it * 1000) }, vm::endGesture) { v -> upd("size") { it.copy(size = v) } }
-    SectionTitle(stringResource(R.string.color))
-    ColorSwatches(PALETTE, s.color) { col -> upd("color", true) { it.copy(color = col) } }
-    SectionTitle(stringResource(R.string.stroke))
-    ColorSwatches(PALETTE, s.strokeColor) { col -> upd("strokeColor", true) { it.copy(strokeColor = col) } }
-    SliderRow(stringResource(R.string.stroke_width), s.strokeWidth, 0f..6f, { String.format("%.1f", it) }, vm::endGesture) { v -> upd("stroke") { it.copy(strokeWidth = v) } }
-    SectionTitle(stringResource(R.string.background))
-    ColorSwatches(listOf(0x00000000) + PALETTE.map { (it and 0x00FFFFFF) or 0xB3000000.toInt() }, s.backgroundColor) { col -> upd("bg", true) { it.copy(backgroundColor = col) } }
-    SliderRow(stringResource(R.string.shadow), s.shadowRadius, 0f..20f, { String.format("%.0f", it) }, vm::endGesture) { v -> upd("shadow") { it.copy(shadowRadius = v) } }
-    SliderRow(stringResource(R.string.letter_spacing), s.letterSpacing, -0.1f..0.5f, { String.format("%.2f", it) }, vm::endGesture) { v -> upd("ls") { it.copy(letterSpacing = v) } }
-    SliderRow(stringResource(R.string.line_spacing), s.lineSpacing, 0.7f..2f, { String.format("%.2f", it) }, vm::endGesture) { v -> upd("lh") { it.copy(lineSpacing = v) } }
-    SliderRow(stringResource(R.string.max_width), s.maxWidth, 0.2f..1f, ::pct, vm::endGesture) { v -> upd("mw") { it.copy(maxWidth = v) } }
-    ChipRow(TextAlign.entries, s.align, { it.name.lowercase() }) { al -> upd("align", true) { it.copy(align = al) } }
-}
-
-@Composable
-private fun AnimationPanel(vm: EditorViewModel) {
-    val c = vm.selectedClip ?: return
-    val a = c.animation
-    SectionTitle(stringResource(R.string.anim_in))
-    ChipRow(TextAnimType.entries, a.inType, { animLabel(vm, it) }) { t -> vm.editClip("animIn") { it.copy(animation = it.animation.copy(inType = t)) } }
-    SliderRow(stringResource(R.string.duration), a.inDurationUs / 1e6f, 0.1f..3f, { String.format("%.1f s", it) }, vm::endGesture) { v ->
-        vm.editClip("animInD", "animInD", false) { it.copy(animation = it.animation.copy(inDurationUs = (v * 1e6).toLong())) }
-    }
-    SectionTitle(stringResource(R.string.anim_out))
-    ChipRow(TextAnimType.entries, a.outType, { animLabel(vm, it) }) { t -> vm.editClip("animOut") { it.copy(animation = it.animation.copy(outType = t)) } }
-    SliderRow(stringResource(R.string.duration), a.outDurationUs / 1e6f, 0.1f..3f, { String.format("%.1f s", it) }, vm::endGesture) { v ->
-        vm.editClip("animOutD", "animOutD", false) { it.copy(animation = it.animation.copy(outDurationUs = (v * 1e6).toLong())) }
-    }
-    SectionTitle(stringResource(R.string.anim_loop))
-    ChipRow(LoopAnimType.entries, a.loop, { it.name.lowercase() }) { t -> vm.editClip("loop") { it.copy(animation = it.animation.copy(loop = t)) } }
-}
-
-private fun animLabel(vm: EditorViewModel, t: TextAnimType) = vm.str(
-    when (t) {
-        TextAnimType.NONE -> R.string.anim_none
-        TextAnimType.FADE -> R.string.anim_fade
-        TextAnimType.SLIDE_UP -> R.string.anim_slide_up
-        TextAnimType.SLIDE_DOWN -> R.string.anim_slide_down
-        TextAnimType.SLIDE_LEFT -> R.string.anim_slide_left
-        TextAnimType.SLIDE_RIGHT -> R.string.anim_slide_right
-        TextAnimType.ZOOM -> R.string.anim_zoom
-        TextAnimType.TYPEWRITER -> R.string.anim_typewriter
-    },
-)
-
-@Composable
 private fun CaptionsPanel(vm: EditorViewModel) {
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importSubtitles) }
     val exportSrt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { it?.let { u -> vm.exportSubtitles(u, false) } }
@@ -330,21 +273,6 @@ private fun CaptionsPanel(vm: EditorViewModel) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun StickersPanel(vm: EditorViewModel) {
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(vm::addImageSticker) }
-    ToolRow {
-        ToolButton(Icons.Filled.AddPhotoAlternate, stringResource(R.string.image_sticker)) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-    }
-    val emojis = listOf("🔥", "❤️", "😂", "😍", "🤩", "👏", "👀", "💯", "✨", "⭐", "🎉", "🎵", "⚡", "💥", "👉", "👈", "⬆️", "⬇️", "✅", "❌",
-        "🎮", "🏆", "✈️", "🏖️", "🍔", "☕", "📸", "🎬", "💡", "⏰", "💰", "🛒", "📍", "🐶", "🐱", "🌙", "☀️", "🌈", "😎", "🤔")
-    FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        emojis.forEach { e -> Text(e, fontSize = 30.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.addSticker(e) }.padding(6.dp)) }
-    }
-    Text(stringResource(R.string.emoji_license), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
-}
-
 @Composable
 private fun CanvasPanel(vm: EditorViewModel) {
     val p = vm.project ?: return
@@ -356,32 +284,6 @@ private fun CanvasPanel(vm: EditorViewModel) {
     ChipRow(listOf(480, 720, 1080), vm.previewShortSide, { "${it}p" }) { vm.setPreviewQuality(it) }
     ToggleRow(stringResource(R.string.ripple_sync), p.rippleSync) { v -> vm.edit("ripple", rebuild = false) { it.copy(rippleSync = v) } }
 }
-
-@Composable
-private fun BackgroundPanel(vm: EditorViewModel) {
-    val p = vm.project ?: return
-    val bg = p.canvas.background
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(vm::setBackgroundImage) }
-    ChipRow(BackgroundMode.entries, bg.mode, { bgLabel(vm, it) }) { m ->
-        if (m == BackgroundMode.IMAGE && bg.imageAssetId == null) picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        else vm.edit("bgMode") { it.copy(canvas = it.canvas.copy(background = it.canvas.background.copy(mode = m))) }
-    }
-    when (bg.mode) {
-        BackgroundMode.COLOR -> ColorSwatches(PALETTE, bg.color) { col -> vm.edit("bgColor") { it.copy(canvas = it.canvas.copy(background = it.canvas.background.copy(color = col))) } }
-        BackgroundMode.IMAGE -> OutlinedButton(onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, modifier = Modifier.padding(16.dp)) { Text(stringResource(R.string.choose_image)) }
-        BackgroundMode.BLUR -> SliderRow(stringResource(R.string.blur), bg.blurSigma, 4f..80f, onDone = vm::endGesture) { v ->
-            vm.edit("blur", "blur", rebuild = false) { it.copy(canvas = it.canvas.copy(background = it.canvas.background.copy(blurSigma = v))) }
-        }
-    }
-}
-
-private fun bgLabel(vm: EditorViewModel, m: BackgroundMode) = vm.str(
-    when (m) {
-        BackgroundMode.COLOR -> R.string.bg_color
-        BackgroundMode.IMAGE -> R.string.bg_image
-        BackgroundMode.BLUR -> R.string.bg_blur
-    },
-)
 
 @Composable
 private fun SpeedPanel(vm: EditorViewModel) {

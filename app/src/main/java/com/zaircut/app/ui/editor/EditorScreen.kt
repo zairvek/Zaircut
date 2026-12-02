@@ -227,33 +227,8 @@ private fun Preview(vm: EditorViewModel, modifier: Modifier) {
             update = { view -> if (view.player !== player) view.player = player },
             modifier = Modifier.fillMaxSize(),
         )
-        // Direct manipulation of the selected visual clip: drag to move, pinch to scale, twist to rotate.
-        val sel = vm.selectedClip
-        if (sel != null && sel.kind != ClipKind.AUDIO) {
-            Box(
-                Modifier.fillMaxSize().pointerInput(sel.id) {
-                    detectTransformGestures { _, pan, zoom, rotation ->
-                        val w = size.width.toFloat()
-                        val h = size.height.toFloat()
-                        vm.updateTransform(coalesce = true) { t ->
-                            t.copy(
-                                x = (t.x + pan.x / w * 2f).coerceIn(-2f, 2f),
-                                y = (t.y - pan.y / h * 2f).coerceIn(-2f, 2f),
-                                scale = (t.scale * zoom).coerceIn(0.05f, 10f),
-                                rotation = t.rotation + rotation,
-                            )
-                        }
-                    }
-                }.pointerInput(sel.id) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val e = awaitPointerEvent()
-                            if (e.changes.all { !it.pressed }) vm.endGesture()
-                        }
-                    }
-                },
-            )
-        }
+        // Direct manipulation: tap to select, drag, pinch, rotate handle, snap guides.
+        CanvasEditLayer(vm)
         Row(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
             FilledIconButton(onClick = vm::toggleCompare, modifier = Modifier.size(36.dp)) {
                 Icon(if (vm.showOriginal) Icons.Filled.CompareArrows else Icons.Filled.Compare, stringResource(R.string.compare))
@@ -340,6 +315,11 @@ private fun Toolbar(vm: EditorViewModel, actions: EditorActions) {
                     if (sel.kind == ClipKind.VIDEO) ToolButton(Icons.Filled.Speed, stringResource(R.string.tool_speed)) { vm.panel = Panel.SPEED }
                     if (sel.kind == ClipKind.IMAGE) ToolButton(Icons.Filled.Timer, stringResource(R.string.tool_duration)) { vm.panel = Panel.DURATION }
                     if (sel.kind == ClipKind.VIDEO) ToolButton(Icons.Filled.VolumeUp, stringResource(R.string.tool_volume)) { vm.panel = Panel.VOLUME }
+                    ToolButton(Icons.Filled.AutoAwesome, stringResource(R.string.tool_effects)) { vm.panel = Panel.EFFECTS }
+                    ToolButton(Icons.Filled.Animation, stringResource(R.string.tool_animation)) { vm.panel = Panel.ANIMATION }
+                    if (trackKind == TrackKind.MAIN && vm.project?.mainTrack?.clips?.firstOrNull()?.id != sel.id) {
+                        ToolButton(Icons.Filled.Compare, stringResource(R.string.tool_transition), highlighted = sel.transitionIn != null) { vm.panel = Panel.TRANSITION }
+                    }
                     ToolButton(Icons.Filled.Palette, stringResource(R.string.tool_color)) { vm.panel = Panel.COLOR }
                     ToolButton(Icons.Filled.OpenWith, stringResource(R.string.tool_transform)) { vm.panel = Panel.TRANSFORM }
                     ToolButton(Icons.Filled.Crop, stringResource(R.string.tool_crop)) { vm.panel = Panel.CROP }
@@ -365,7 +345,8 @@ private fun Toolbar(vm: EditorViewModel, actions: EditorActions) {
                 }
                 sel.kind == ClipKind.TEXT -> {
                     ToolButton(Icons.Filled.Edit, stringResource(R.string.tool_edit_text)) { vm.panel = Panel.TEXT }
-                    ToolButton(Icons.Filled.FormatColorText, stringResource(R.string.tool_style)) { vm.panel = Panel.TEXT_STYLE }
+                    ToolButton(Icons.Filled.AutoAwesome, stringResource(R.string.tool_presets)) { vm.panel = Panel.TEXT_STYLE }
+                    ToolButton(Icons.Filled.FontDownload, stringResource(R.string.tool_fonts)) { vm.panel = Panel.FONTS }
                     ToolButton(Icons.Filled.Animation, stringResource(R.string.tool_animation)) { vm.panel = Panel.TEXT_ANIM }
                     ToolButton(Icons.Filled.OpenWith, stringResource(R.string.tool_transform)) { vm.panel = Panel.TRANSFORM }
                     ToolButton(Icons.Filled.Timer, stringResource(R.string.tool_duration)) { vm.panel = Panel.DURATION }
@@ -376,6 +357,7 @@ private fun Toolbar(vm: EditorViewModel, actions: EditorActions) {
                     ToolButton(Icons.Filled.Delete, stringResource(R.string.delete)) { vm.deleteSelected() }
                 }
                 else -> {
+                    if (sel.sticker?.startsWith("vec:") == true) ToolButton(Icons.Filled.Palette, stringResource(R.string.tool_sticker_style)) { vm.panel = Panel.STICKER_STYLE }
                     ToolButton(Icons.Filled.OpenWith, stringResource(R.string.tool_transform)) { vm.panel = Panel.TRANSFORM }
                     ToolButton(Icons.Filled.Animation, stringResource(R.string.tool_animation)) { vm.panel = Panel.TEXT_ANIM }
                     ToolButton(Icons.Filled.Timer, stringResource(R.string.tool_duration)) { vm.panel = Panel.DURATION }
@@ -423,6 +405,11 @@ fun panelTitle(p: Panel): Int = when (p) {
     Panel.VOICE -> R.string.tool_voice
     Panel.TTS -> R.string.tool_tts
     Panel.RECORD -> R.string.tool_record
+    Panel.EFFECTS -> R.string.tool_effects
+    Panel.TRANSITION -> R.string.tool_transition
+    Panel.ANIMATION -> R.string.tool_animation
+    Panel.FONTS -> R.string.tool_fonts
+    Panel.STICKER_STYLE -> R.string.tool_sticker_style
 }
 
 @Composable

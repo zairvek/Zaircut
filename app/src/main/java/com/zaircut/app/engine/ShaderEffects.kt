@@ -179,34 +179,38 @@ void main() {
   gl_FragColor = c;
 }"""
 
-        fun chroma(k: ChromaKey): ShaderEffect {
-            val key = floatArrayOf(((k.color shr 16) and 0xFF) / 255f, ((k.color shr 8) and 0xFF) / 255f, (k.color and 0xFF) / 255f)
-            val values = mapOf("uKey" to key, "uSimilarity" to floatArrayOf(k.similarity), "uSmoothness" to floatArrayOf(k.smoothness))
-            return ShaderEffect(CHROMA) { values }
-        }
+        fun chromaUniforms(k: ChromaKey): Map<String, FloatArray> = mapOf(
+            "uKey" to floatArrayOf(((k.color shr 16) and 0xFF) / 255f, ((k.color shr 8) and 0xFF) / 255f, (k.color and 0xFF) / 255f),
+            "uSimilarity" to floatArrayOf(k.similarity), "uSmoothness" to floatArrayOf(k.smoothness),
+        )
 
-        fun mask(m: Mask): ShaderEffect {
+        fun maskUniforms(m: Mask): Map<String, FloatArray> {
             val shape = when (m.shape) {
                 MaskShape.NONE, MaskShape.LINEAR -> 1f
                 MaskShape.MIRROR -> 2f
                 MaskShape.CIRCLE -> 3f
                 MaskShape.RECTANGLE -> 4f
             }
-            val values = mapOf(
+            return mapOf(
                 "uShape" to floatArrayOf(shape), "uCenter" to floatArrayOf(m.cx, m.cy), "uSize" to floatArrayOf(m.width, m.height),
                 "uRotation" to floatArrayOf(Math.toRadians(m.rotation.toDouble()).toFloat()), "uFeather" to floatArrayOf(m.feather),
                 "uInvert" to floatArrayOf(if (m.invert) 1f else 0f),
             )
-            return ShaderEffect(MASK) { values }
         }
 
-        fun mosaic(m: Mosaic): ShaderEffect {
-            val values = mapOf(
-                "uRect" to floatArrayOf(m.cx, m.cy, m.width, m.height), "uStrength" to floatArrayOf(m.strength),
-                "uMode" to floatArrayOf(if (m.mode == MosaicMode.BLUR) 1f else 0f),
-            )
-            return ShaderEffect(MOSAIC) { values }
-        }
+        fun mosaicUniforms(m: Mosaic): Map<String, FloatArray> = mapOf(
+            "uRect" to floatArrayOf(m.cx, m.cy, m.width, m.height), "uStrength" to floatArrayOf(m.strength),
+            "uMode" to floatArrayOf(if (m.mode == MosaicMode.BLUR) 1f else 0f),
+        )
+
+        /** Settings are read through the supplier on every frame (live preview editing). */
+        fun chroma(k: () -> ChromaKey): ShaderEffect = ShaderEffect(CHROMA) { chromaUniforms(k()) }
+        fun mask(m: () -> Mask): ShaderEffect = ShaderEffect(MASK) { maskUniforms(m()) }
+        fun mosaic(m: () -> Mosaic): ShaderEffect = ShaderEffect(MOSAIC) { mosaicUniforms(m()) }
+
+        fun chroma(k: ChromaKey): ShaderEffect = chroma { k }
+        fun mask(m: Mask): ShaderEffect = mask { m }
+        fun mosaic(m: Mosaic): ShaderEffect = mosaic { m }
     }
 }
 
